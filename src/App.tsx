@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection } from './types';
+import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from './types';
 import { INITIAL_POLES, INITIAL_SPANS, INITIAL_SPKS } from './data/initialPoles';
 import { Navbar } from './components/Navbar';
 import { MapViewer } from './components/MapViewer';
@@ -25,12 +25,16 @@ import {
   saveSpkToCloud,
   deleteSpkFromCloud,
   saveRowTreeToCloud,
+  saveRowTreesBatchToCloud,
   deleteRowTreeFromCloud,
+  saveKmzUploadHistoryToCloud,
+  deleteKmzUploadHistoryFromCloud,
   saveAppStateToCloud,
   subscribeToPoles,
   subscribeToSpans,
   subscribeToSpks,
   subscribeToRowTrees,
+  subscribeToKmzUploadHistory,
   subscribeToAppState,
   ensureAllGreenBaselineInCloud,
   mergePolesWithCloud,
@@ -242,6 +246,16 @@ export default function App() {
   const [rowTrees, setRowTrees] = useState<RowTreeInspection[]>(() => {
     try {
       const cached = localStorage.getItem('grow_row_trees_cache');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [kmzUploadHistory, setKmzUploadHistory] = useState<KmzUploadHistoryRecord[]>(() => {
+    try {
+      const cached = localStorage.getItem('grow_kmz_upload_history_cache');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
@@ -488,12 +502,21 @@ export default function App() {
       } catch {}
     });
 
+    // 6. Subscribe to Real-Time KMZ/KML Upload History
+    const unsubKmzHistory = subscribeToKmzUploadHistory((cloudHistory) => {
+      setKmzUploadHistory(cloudHistory || []);
+      try {
+        localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(cloudHistory || []));
+      } catch {}
+    });
+
     return () => {
       unsubAppState();
       unsubPoles();
       unsubSpans();
       unsubSpks();
       unsubRowTrees();
+      unsubKmzHistory();
     };
   }, []);
 
@@ -558,13 +581,51 @@ export default function App() {
     }
   };
 
-  const handleImportKmzPoles = async (importedPoles: PoleData[], importedSpans: CableSpan[], replaceExisting: boolean) => {
+  const recordKmzUploadHistory = useCallback(async (record: KmzUploadHistoryRecord) => {
+    setKmzUploadHistory((prev) => {
+      const next = [record, ...prev.filter((r) => r.id !== record.id)];
+      try {
+        localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    try {
+      await saveKmzUploadHistoryToCloud(record);
+    } catch (err) {
+      console.error('Error saving KMZ upload history to Cloud Firestore:', err);
+    }
+  }, []);
+
+  const handleDeleteKmzUploadHistory = async (historyId: string) => {
+    setKmzUploadHistory((prev) => {
+      const next = prev.filter((r) => r.id !== historyId);
+      try {
+        localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    try {
+      await deleteKmzUploadHistoryFromCloud(historyId);
+    } catch (err) {
+      console.error('Error deleting KMZ upload history from Cloud Firestore:', err);
+    }
+  };
+
+  const handleImportKmzPoles = async (
+    importedPoles: PoleData[],
+    importedSpans: CableSpan[],
+    replaceExisting: boolean,
+    fileMeta?: { fileName: string; fileSizeBytes?: number }
+  ) => {
     try {
       if (replaceExisting) {
         basePolesRef.current = [...importedPoles];
         baseSpansRef.current = [...importedSpans];
         setPoles([...importedPoles]);
         setSpans([...importedSpans]);
+        if (fileMeta?.fileName) {
+          setMasterName(fileMeta.fileName);
+        }
       } else {
         basePolesRef.current = [...importedPoles, ...basePolesRef.current];
         baseSpansRef.current = [...importedSpans, ...baseSpansRef.current];
@@ -588,9 +649,70 @@ export default function App() {
         });
       } catch (e) {}
 
+      const uniqueFeeders = Array.from(new Set(importedPoles.map((p) => p.feeder).filter(Boolean)));
+      await recordKmzUploadHistory({
+        id: `UPL-${Date.now()}`,
+        fileName: fileMeta?.fileName || importedPoles[0]?.kmlSource || 'Uploaded_Tiang.kmz',
+        fileSizeBytes: fileMeta?.fileSizeBytes,
+        targetType: 'tiang',
+        importMode: replaceExisting ? 'master' : 'gabung',
+        pointsCount: importedPoles.length,
+        spansCount: importedSpans.length,
+        feederSummary: uniqueFeeders.slice(0, 4).join(', ') + (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
+        uploadedByUserId: currentUser?.userId || '9925045ZY',
+        uploadedByName: currentUser?.name || 'Administrator',
+        uploadedAt: new Date().toISOString()
+      });
+
       handleSelectTab('map');
     } catch (err) {
       console.error('Error importing KMZ poles:', err);
+    }
+  };
+
+  const handleImportKmzTrees = async (
+    importedTrees: RowTreeInspection[],
+    fileMeta?: { fileName: string; fileSizeBytes?: number }
+  ) => {
+    try {
+      const preparedTrees = importedTrees.map((t) => ({
+        ...t,
+        createdByUserId: currentUser?.userId || t.createdByUserId || '9925045ZY'
+      }));
+
+      setRowTrees((prev) => {
+        const existingIds = new Set(preparedTrees.map((t) => t.id));
+        const next = [...preparedTrees, ...prev.filter((t) => !existingIds.has(t.id))];
+        try {
+          localStorage.setItem('grow_row_trees_cache', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      try {
+        await saveRowTreesBatchToCloud(preparedTrees);
+      } catch (err) {
+        console.error('Error batch saving KMZ trees to Cloud Firestore:', err);
+      }
+
+      const uniqueFeeders = Array.from(new Set(preparedTrees.map((t) => t.penyulang).filter(Boolean)));
+      await recordKmzUploadHistory({
+        id: `UPL-${Date.now()}`,
+        fileName: fileMeta?.fileName || 'Uploaded_Pohon.kmz',
+        fileSizeBytes: fileMeta?.fileSizeBytes,
+        targetType: 'pohon',
+        importMode: 'pohon',
+        pointsCount: preparedTrees.length,
+        spansCount: 0,
+        feederSummary: uniqueFeeders.slice(0, 4).join(', ') + (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
+        uploadedByUserId: currentUser?.userId || '9925045ZY',
+        uploadedByName: currentUser?.name || 'Administrator',
+        uploadedAt: new Date().toISOString()
+      });
+
+      handleSelectTab('map');
+    } catch (err) {
+      console.error('Error importing KMZ trees:', err);
     }
   };
 
@@ -1278,6 +1400,7 @@ export default function App() {
           >
             <KmzUploader
               onImportSuccess={handleImportKmzPoles}
+              onImportTreesSuccess={handleImportKmzTrees}
               onLoadSampleKmz={() => {
                 fetchPoles();
                 handleSelectTab('map');
@@ -1285,6 +1408,10 @@ export default function App() {
               onRestoreMasterData={handleRestoreMasterData}
               masterName={masterName}
               totalMasterPoles={poles.length}
+              uploadHistory={kmzUploadHistory}
+              onDeleteUploadHistory={handleDeleteKmzUploadHistory}
+              onOpenMap={() => handleSelectTab('map')}
+              onOpenRowTreeMenu={canAccessRowTreeMenu ? () => handleSelectTab('rowTrees') : undefined}
             />
           </div>
         )}

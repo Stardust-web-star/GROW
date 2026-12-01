@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { PoleData, CableSpan, KmzParseResult, ClearanceStatus, PhysicalCondition, PoleType } from '../types';
+import { PoleData, CableSpan, KmzParseResult, ClearanceStatus, PhysicalCondition, PoleType, RowTreeInspection } from '../types';
 
 export async function parseKmzOrKmlFile(file: File): Promise<KmzParseResult> {
   const fileName = file.name;
@@ -43,6 +43,9 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
   const placemarks = Array.from(xmlDoc.querySelectorAll('Placemark'));
   const poles: PoleData[] = [];
   const spans: CableSpan[] = [];
+  const trees: RowTreeInspection[] = [];
+  const batchTimestamp = Date.now();
+  const nowIso = new Date(batchTimestamp).toISOString();
 
   let poleCounter = 1;
 
@@ -52,10 +55,25 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
     const pointEl = pm.querySelector('Point coordinates');
     const lineStringEl = pm.querySelector('LineString coordinates');
 
+    // Collect parent <Folder> name for richer feeder/section detection
+    let folderName = '';
+    let parentEl = pm.parentElement;
+    while (parentEl) {
+      if (parentEl.tagName.toLowerCase() === 'folder') {
+        const directName = Array.from(parentEl.children).find((c) => c.tagName.toLowerCase() === 'name');
+        if (directName?.textContent?.trim()) {
+          folderName = directName.textContent.trim();
+          break;
+        }
+      }
+      parentEl = parentEl.parentElement;
+    }
+
     const rawName = nameEl?.textContent?.trim() || `Tiang KMZ ${poleCounter}`;
     const description = descEl?.textContent?.trim() || '';
+    const plainDesc = description.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
-    // Handle Point (Pole)
+    // Handle Point (Pole or Tree candidate)
     if (pointEl && pointEl.textContent) {
       const coordsText = pointEl.textContent.trim();
       const parts = coordsText.split(',');
@@ -68,13 +86,13 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
           let clearance = extractClearanceFromDesc(description);
           let condition = extractConditionFromDesc(description);
           let poleType = extractTypeFromName(rawName);
-          const detectedFeeder = detectFeederFromText(rawName, description);
+          const detectedFeeder = detectFeederFromText(`${rawName} ${folderName}`, description);
 
           const poleId = generatePoleId(rawName, poleCounter);
           const clearanceStatus = getClearanceStatus(clearance, poleType);
           const isViolation = checkIsRowViolation(clearance, poleType);
 
-          const cleanLocation = extractLocationFromDesc(description) || `Area ${detectedFeeder} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+          const cleanLocation = extractLocationFromDesc(description) || folderName || `Area ${detectedFeeder} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
 
           poles.push({
             id: poleId,
@@ -110,6 +128,30 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
             kmlSource: fileName
           });
 
+          const lowerCombined = `${rawName} ${plainDesc}`.toLowerCase();
+          const isAlreadyExecuted =
+            lowerCombined.includes('sudah eksekusi') ||
+            lowerCombined.includes('sudah rabas') ||
+            lowerCombined.includes('selesai');
+
+          trees.push({
+            id: `TREE-KMZ-${batchTimestamp}-${String(poleCounter).padStart(3, '0')}`,
+            waktu: nowIso,
+            penyulang: detectedFeeder,
+            section: cleanLocation.slice(0, 256),
+            pohon: (nameEl?.textContent?.trim() || `Pohon ROW ${poleCounter}`).slice(0, 128),
+            lat,
+            lng,
+            evidenSebelumList: [],
+            evidenSesudahList: [],
+            inspektor: 'Inspektor 1',
+            eksekutor: 'Tim Putih',
+            keteranganEksekusi: isAlreadyExecuted ? 'Sudah Eksekusi' : 'Belum Eksekusi',
+            catatan: `Diimpor dari ${fileName}${plainDesc ? ` — ${plainDesc}` : ''}`.slice(0, 950),
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
           poleCounter++;
         }
       }
@@ -132,6 +174,7 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
     fileName,
     poles,
     spans,
+    trees,
     rawKmlText: kmlText
   };
 }

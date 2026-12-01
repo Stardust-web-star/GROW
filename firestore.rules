@@ -165,5 +165,28 @@ service cloud.firestore {
       allow update: if isValidId(treeId) && isValidRowTree(incoming());
       allow delete: if isValidId(treeId);
     }
+
+    // Validation for KMZ/KML Upload History
+    function isValidKmzUploadHistory(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+             data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 256 &&
+             data.targetType is string && data.targetType in ['tiang', 'pohon'] &&
+             data.importMode is string && data.importMode in ['gabung', 'master', 'pohon'] &&
+             data.pointsCount is number && data.pointsCount >= 0 &&
+             data.spansCount is number && data.spansCount >= 0 &&
+             data.uploadedAt is string && data.uploadedAt.size() <= 64 &&
+             (!('fileSizeBytes' in data) || data.fileSizeBytes == null || (data.fileSizeBytes is number && data.fileSizeBytes >= 0)) &&
+             (!('feederSummary' in data) || data.feederSummary == null || (data.feederSummary is string && data.feederSummary.size() <= 512)) &&
+             (!('uploadedByUserId' in data) || data.uploadedByUserId == null || (data.uploadedByUserId is string && data.uploadedByUserId.size() <= 64)) &&
+             (!('uploadedByName' in data) || data.uploadedByName == null || (data.uploadedByName is string && data.uploadedByName.size() <= 128)) &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 512));
+    }
+
+    match /kmz_upload_history/{historyId} {
+      allow read: if true;
+      allow create: if isValidId(historyId) && isValidKmzUploadHistory(incoming());
+      allow update: if isValidId(historyId) && isValidKmzUploadHistory(incoming());
+      allow delete: if isValidId(historyId);
+    }
   }
 }

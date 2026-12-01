@@ -13,7 +13,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { PoleData, CableSpan, MaintenanceWorkOrder, UserAccount, RowTreeInspection } from '../types';
+import { PoleData, CableSpan, MaintenanceWorkOrder, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from '../types';
 
 export enum OperationType {
   CREATE = 'create',
@@ -223,6 +223,28 @@ export function subscribeToAppState(onUpdate: (state: AppSyncState | null) => vo
   );
 }
 
+export function subscribeToKmzUploadHistory(
+  onUpdate: (records: KmzUploadHistoryRecord[]) => void,
+  onError?: (err: any) => void
+) {
+  const path = 'kmz_upload_history';
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const records: KmzUploadHistoryRecord[] = [];
+      snapshot.forEach((d) => {
+        records.push(d.data() as KmzUploadHistoryRecord);
+      });
+      records.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+      onUpdate(records);
+    },
+    (error) => {
+      if (onError) onError(error);
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
 /**
  * Recursively remove undefined values from objects/arrays so Firestore doesn't reject them.
  */
@@ -418,6 +440,99 @@ export async function deleteRowTreeFromCloud(treeId: string) {
   try {
     await deleteDoc(doc(db, 'row_trees', cleanId));
     console.log(`[Firestore Sync] 🗑️ RowTree ${cleanId} deleted from cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveRowTreesBatchToCloud(trees: RowTreeInspection[]) {
+  if (!trees || trees.length === 0) return;
+  const path = 'row_trees';
+  try {
+    const nowIso = new Date().toISOString();
+    const BATCH_LIMIT = 350;
+    for (let i = 0; i < trees.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      const chunk = trees.slice(i, i + BATCH_LIMIT);
+      for (const tree of chunk) {
+        const cleanId = (tree.id || `TREE-KMZ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+          .trim()
+          .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+          .slice(0, 128);
+        const beforeList = (Array.isArray(tree.evidenSebelumList) ? tree.evidenSebelumList : [])
+          .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+          .slice(0, 5);
+        const afterList = (Array.isArray(tree.evidenSesudahList) ? tree.evidenSesudahList : [])
+          .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+          .slice(0, 5);
+
+        const dataToSave = sanitizeForFirestore({
+          id: cleanId,
+          waktu: String(tree.waktu || nowIso).slice(0, 64),
+          penyulang: String(tree.penyulang || '-').slice(0, 128),
+          section: String(tree.section || '-').slice(0, 256),
+          pohon: String(tree.pohon || '-').slice(0, 128),
+          lat: Number(tree.lat),
+          lng: Number(tree.lng),
+          evidenSebelumList: beforeList,
+          evidenSesudahList: afterList,
+          inspektor: String(tree.inspektor || 'Inspektor 1').slice(0, 64),
+          eksekutor: String(tree.eksekutor || 'Tim Putih').slice(0, 64),
+          keteranganEksekusi: tree.keteranganEksekusi === 'Sudah Eksekusi' ? 'Sudah Eksekusi' : 'Belum Eksekusi',
+          catatan: tree.catatan ? String(tree.catatan).slice(0, 1000) : undefined,
+          createdByUserId: tree.createdByUserId ? String(tree.createdByUserId).slice(0, 64) : undefined,
+          createdAt: String(tree.createdAt || nowIso).slice(0, 64),
+          updatedAt: nowIso
+        });
+        batch.set(doc(db, 'row_trees', cleanId), dataToSave, { merge: true });
+      }
+      await batch.commit();
+    }
+    console.log(`[Firestore Sync] 🌳 Batch saved ${trees.length} RowTree points to cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveKmzUploadHistoryToCloud(record: KmzUploadHistoryRecord) {
+  const cleanId = (record.id || `UPL-${Date.now()}`)
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+    .slice(0, 128);
+  const path = `kmz_upload_history/${cleanId}`;
+  try {
+    const dataToSave = sanitizeForFirestore({
+      id: cleanId,
+      fileName: String(record.fileName || 'Uploaded.kmz').slice(0, 256),
+      fileSizeBytes: typeof record.fileSizeBytes === 'number' ? Math.max(0, record.fileSizeBytes) : undefined,
+      targetType: record.targetType === 'pohon' ? 'pohon' : 'tiang',
+      importMode:
+        record.importMode === 'master'
+          ? 'master'
+          : record.importMode === 'pohon'
+            ? 'pohon'
+            : 'gabung',
+      pointsCount: Math.max(0, Number(record.pointsCount || 0)),
+      spansCount: Math.max(0, Number(record.spansCount || 0)),
+      feederSummary: record.feederSummary ? String(record.feederSummary).slice(0, 512) : undefined,
+      uploadedByUserId: record.uploadedByUserId ? String(record.uploadedByUserId).slice(0, 64) : undefined,
+      uploadedByName: record.uploadedByName ? String(record.uploadedByName).slice(0, 128) : undefined,
+      uploadedAt: String(record.uploadedAt || new Date().toISOString()).slice(0, 64),
+      notes: record.notes ? String(record.notes).slice(0, 512) : undefined
+    });
+    await setDoc(doc(db, 'kmz_upload_history', cleanId), dataToSave, { merge: true });
+    console.log(`[Firestore Sync] 📁 Upload history ${cleanId} saved to cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteKmzUploadHistoryFromCloud(historyId: string) {
+  const cleanId = historyId.trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_');
+  const path = `kmz_upload_history/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'kmz_upload_history', cleanId));
+    console.log(`[Firestore Sync] 🗑️ Upload history ${cleanId} deleted from cloud.`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

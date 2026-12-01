@@ -77,10 +77,28 @@ export interface MaintenanceWorkOrder {
   createdAt: string;
 }
 
+export type KmzUploadTargetType = 'tiang' | 'pohon';
+
+export interface KmzUploadHistoryRecord {
+  id: string;
+  fileName: string;
+  fileSizeBytes?: number;
+  targetType: KmzUploadTargetType;
+  importMode: 'gabung' | 'master' | 'pohon';
+  pointsCount: number;
+  spansCount: number;
+  feederSummary?: string;
+  uploadedByUserId?: string;
+  uploadedByName?: string;
+  uploadedAt: string;
+  notes?: string;
+}
+
 export interface KmzParseResult {
   fileName: string;
   poles: PoleData[];
   spans: CableSpan[];
+  trees?: RowTreeInspection[];
   rawKmlText?: string;
 }
 
