@@ -24,7 +24,10 @@ import {
   Search,
   Calendar,
   UserCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Camera,
+  X,
+  Download
 } from 'lucide-react';
 
 interface KmzUploaderProps {
@@ -32,11 +35,11 @@ interface KmzUploaderProps {
     poles: PoleData[],
     spans: CableSpan[],
     replaceExisting: boolean,
-    fileMeta?: { fileName: string; fileSizeBytes?: number }
+    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => Promise<void> | void;
   onImportTreesSuccess?: (
     trees: RowTreeInspection[],
-    fileMeta?: { fileName: string; fileSizeBytes?: number }
+    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => Promise<void> | void;
   onLoadSampleKmz: () => void;
   onRestoreMasterData?: () => void;
@@ -111,8 +114,15 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
     poles: PoleData[];
     spans: CableSpan[];
     trees: RowTreeInspection[];
+    photosCount: number;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    urls: string[];
+    activeIndex: number;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
 
   // Tree import optional overrides
   const [treeFeederOverride, setTreeFeederOverride] = useState<string>('AUTO');
@@ -136,12 +146,20 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
       if (result.poles.length === 0) {
         setErrorMsg('Tidak ditemukan titik koordinat (Placemark) di dalam file KMZ/KML ini.');
       } else {
+        const computedPhotos =
+          typeof result.photosCount === 'number'
+            ? result.photosCount
+            : result.poles.reduce(
+                (acc, p) => acc + (Array.isArray(p.photos) && p.photos.length > 0 ? p.photos.length : p.photoUrl ? 1 : 0),
+                0
+              );
         setParsedData({
           fileName: result.fileName,
           fileSizeBytes: file.size,
           poles: result.poles,
           spans: result.spans,
-          trees: result.trees || []
+          trees: result.trees || [],
+          photosCount: computedPhotos
         });
       }
     } catch (err: any) {
@@ -170,13 +188,39 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
     }));
   }, [parsedData, treeFeederOverride, treeInspector, treeExecutor, treeStatusMode]);
 
+  const previewSamplePoles = useMemo(() => {
+    if (!parsedData) return [];
+    const withPhotos = parsedData.poles.filter(
+      (p) => Boolean(p.photoUrl) || (Array.isArray(p.photos) && p.photos.length > 0)
+    );
+    const withoutPhotos = parsedData.poles.filter(
+      (p) => !p.photoUrl && (!Array.isArray(p.photos) || p.photos.length === 0)
+    );
+    return [...withPhotos, ...withoutPhotos].slice(0, 8);
+  }, [parsedData]);
+
+  const previewSampleTrees = useMemo(() => {
+    const withPhotos = preparedTrees.filter(
+      (t) =>
+        (Array.isArray(t.evidenSebelumList) && t.evidenSebelumList.length > 0) ||
+        Boolean(t.evidenSebelum)
+    );
+    const withoutPhotos = preparedTrees.filter(
+      (t) =>
+        (!Array.isArray(t.evidenSebelumList) || t.evidenSebelumList.length === 0) &&
+        !t.evidenSebelum
+    );
+    return [...withPhotos, ...withoutPhotos].slice(0, 8);
+  }, [preparedTrees]);
+
   const applyPolesToMap = async (replace: boolean) => {
     if (!parsedData || isImporting) return;
     setIsImporting(true);
     try {
       await onImportSuccess(parsedData.poles, parsedData.spans, replace, {
         fileName: parsedData.fileName,
-        fileSizeBytes: parsedData.fileSizeBytes
+        fileSizeBytes: parsedData.fileSizeBytes,
+        photosCount: parsedData.photosCount
       });
     } finally {
       setIsImporting(false);
@@ -189,7 +233,8 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
     try {
       await onImportTreesSuccess(preparedTrees, {
         fileName: parsedData.fileName,
-        fileSizeBytes: parsedData.fileSizeBytes
+        fileSizeBytes: parsedData.fileSizeBytes,
+        photosCount: parsedData.photosCount
       });
     } finally {
       setIsImporting(false);
@@ -436,7 +481,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           <RefreshCw className="w-6 h-6 animate-spin text-amber-500 dark:text-amber-400" />
           <div>
             <div className="font-bold text-sm text-slate-900 dark:text-white">Sedang Mengekstrak File KMZ...</div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Membaca doc.kml, mengurai koordinat GPS, dan menyiapkan titik lokasi.</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Membaca doc.kml, mengurai koordinat GPS, mengekstrak foto eviden, dan menyiapkan titik lokasi.</div>
           </div>
         </div>
       )}
@@ -524,7 +569,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
               </div>
 
               {/* Pole Stats Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
                 <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
                   <span className="text-slate-500 dark:text-slate-400 font-medium">Total Tiang Terdeteksi</span>
                   <div className="text-2xl font-black text-amber-600 dark:text-amber-400">{parsedData.poles.length} Titik</div>
@@ -541,6 +586,13 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                     {parsedData.poles.filter(p => p.clearanceDistanceMeters < 3.0).length} Lokasi
                   </div>
                 </div>
+
+                <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">Foto Eviden Terdeteksi</span>
+                  <div className="text-2xl font-black text-sky-600 dark:text-sky-400">
+                    {parsedData.photosCount} Foto
+                  </div>
+                </div>
               </div>
 
               {/* Pole Table Preview */}
@@ -553,34 +605,72 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                         <th className="p-3">ID Tiang</th>
                         <th className="p-3">Koordinat GPS</th>
                         <th className="p-3">Tipe</th>
+                        <th className="p-3">Foto Eviden</th>
                         <th className="p-3">Jarak ROW Kabel</th>
                         <th className="p-3">Status ROW</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-                      {parsedData.poles.slice(0, 5).map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="p-3 font-bold text-slate-900 dark:text-white">{p.id}</td>
-                          <td className="p-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                            {p.lat.toFixed(5)}, {p.lng.toFixed(5)}
-                          </td>
-                          <td className="p-3">
-                            <span className="bg-slate-100 dark:bg-slate-800 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded font-mono text-[10px] font-bold">
-                              {p.type}
-                            </span>
-                          </td>
-                          <td className="p-3 font-bold text-slate-900 dark:text-white">{p.clearanceDistanceMeters}m</td>
-                          <td className="p-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              p.clearanceDistanceMeters < 3.0
-                                ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/30'
-                                : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30'
-                            }`}>
-                              {p.clearanceStatus}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {previewSamplePoles.map((p) => {
+                        const photos = (
+                          Array.isArray(p.photos) && p.photos.length > 0
+                            ? p.photos
+                            : p.photoUrl
+                              ? [p.photoUrl]
+                              : []
+                        ).filter(Boolean);
+                        return (
+                          <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="p-3 font-bold text-slate-900 dark:text-white">{p.id}</td>
+                            <td className="p-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              {p.lat.toFixed(5)}, {p.lng.toFixed(5)}
+                            </td>
+                            <td className="p-3">
+                              <span className="bg-slate-100 dark:bg-slate-800 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded font-mono text-[10px] font-bold">
+                                {p.type}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              {photos.length > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPhoto({
+                                      urls: photos,
+                                      activeIndex: 0,
+                                      title: `Foto Eviden - ${p.code || p.id}`,
+                                      subtitle: `${p.feeder} • ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`
+                                    })
+                                  }
+                                  className="relative inline-flex items-center gap-1.5 group cursor-pointer"
+                                  title="Klik untuk memperbesar foto eviden"
+                                >
+                                  <img
+                                    src={photos[0]}
+                                    alt={p.code || p.id}
+                                    className="w-11 h-8 rounded-md object-cover border border-slate-300 dark:border-slate-700 group-hover:scale-105 transition-transform"
+                                  />
+                                  <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400 group-hover:underline">
+                                    {photos.length} Foto
+                                  </span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="p-3 font-bold text-slate-900 dark:text-white">{p.clearanceDistanceMeters}m</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                p.clearanceDistanceMeters < 3.0
+                                  ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/30'
+                                  : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30'
+                              }`}>
+                                {p.clearanceStatus}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -657,7 +747,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
               </div>
 
               {/* Tree Stats Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
                 <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
                   <span className="text-slate-500 dark:text-slate-400 font-medium">Total Titik Pohon Terdeteksi</span>
                   <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">{preparedTrees.length} Titik</div>
@@ -676,6 +766,13 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                     {preparedTrees.filter((t) => t.keteranganEksekusi === 'Belum Eksekusi').length} Titik
                   </div>
                 </div>
+
+                <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">Foto Eviden Terdeteksi</span>
+                  <div className="text-2xl font-black text-sky-600 dark:text-sky-400">
+                    {parsedData.photosCount} Foto
+                  </div>
+                </div>
               </div>
 
               {/* Tree Table Preview */}
@@ -688,30 +785,68 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                         <th className="p-3">Nama / Jenis Pohon</th>
                         <th className="p-3">Penyulang</th>
                         <th className="p-3">Section / Lokasi</th>
+                        <th className="p-3">Foto Eviden</th>
                         <th className="p-3">Koordinat GPS</th>
                         <th className="p-3">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-                      {preparedTrees.slice(0, 5).map((t) => (
-                        <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="p-3 font-bold text-slate-900 dark:text-white">{t.pohon}</td>
-                          <td className="p-3 text-slate-700 dark:text-slate-300 font-medium">{t.penyulang}</td>
-                          <td className="p-3 text-slate-500 dark:text-slate-400 max-w-[220px] truncate">{t.section}</td>
-                          <td className="p-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                            {t.lat.toFixed(5)}, {t.lng.toFixed(5)}
-                          </td>
-                          <td className="p-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              t.keteranganEksekusi === 'Sudah Eksekusi'
-                                ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30'
-                                : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-500/30'
-                            }`}>
-                              {t.keteranganEksekusi}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {previewSampleTrees.map((t) => {
+                        const photos = (
+                          Array.isArray(t.evidenSebelumList) && t.evidenSebelumList.length > 0
+                            ? t.evidenSebelumList
+                            : t.evidenSebelum
+                              ? [t.evidenSebelum]
+                              : []
+                        ).filter(Boolean);
+                        return (
+                          <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="p-3 font-bold text-slate-900 dark:text-white">{t.pohon}</td>
+                            <td className="p-3 text-slate-700 dark:text-slate-300 font-medium">{t.penyulang}</td>
+                            <td className="p-3 text-slate-500 dark:text-slate-400 max-w-[200px] truncate">{t.section}</td>
+                            <td className="p-3">
+                              {photos.length > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPhoto({
+                                      urls: photos,
+                                      activeIndex: 0,
+                                      title: `Foto Eviden - ${t.pohon}`,
+                                      subtitle: `${t.penyulang} • ${t.lat.toFixed(5)}, ${t.lng.toFixed(5)}`
+                                    })
+                                  }
+                                  className="relative inline-flex items-center gap-1.5 group cursor-pointer"
+                                  title="Klik untuk memperbesar foto eviden"
+                                >
+                                  <img
+                                    src={photos[0]}
+                                    alt={t.pohon}
+                                    className="w-11 h-8 rounded-md object-cover border border-slate-300 dark:border-slate-700 group-hover:scale-105 transition-transform"
+                                  />
+                                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 group-hover:underline">
+                                    {photos.length} Foto
+                                  </span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="p-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              {t.lat.toFixed(5)}, {t.lng.toFixed(5)}
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                t.keteranganEksekusi === 'Sudah Eksekusi'
+                                  ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30'
+                                  : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-500/30'
+                              }`}>
+                                {t.keteranganEksekusi}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -857,6 +992,12 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                             {item.pointsCount.toLocaleString('id-ID')} Titik
                             {!isTree && item.spansCount > 0 ? ` • ${item.spansCount.toLocaleString('id-ID')} Bentangan` : ''}
                           </span>
+                          {item.photosCount && item.photosCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-bold">
+                              <Camera className="w-3 h-3" />
+                              {item.photosCount.toLocaleString('id-ID')} Foto Eviden
+                            </span>
+                          ) : null}
                           {item.fileSizeBytes ? <span>• {formatFileSize(item.fileSizeBytes)}</span> : null}
                           {item.feederSummary ? <span className="truncate max-w-[260px]">• {item.feederSummary}</span> : null}
                         </div>
@@ -957,6 +1098,107 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           </div>
         )}
       </div>
+
+      {/* Lightbox Modal for Extracted KMZ/KML Photos */}
+      {previewPhoto && (() => {
+        const urls = previewPhoto.urls;
+        const currentIndex = Math.min(Math.max(previewPhoto.activeIndex, 0), urls.length - 1);
+        const currentUrl = urls[currentIndex];
+        return (
+          <div
+            className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[9999] flex items-center justify-center p-4"
+            onClick={() => setPreviewPhoto(null)}
+          >
+            <div
+              className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/80">
+                <div>
+                  <h3 className="font-black text-white text-sm sm:text-base flex items-center gap-2">
+                    <Camera className="w-4 h-4 text-sky-400" />
+                    <span>{previewPhoto.title}</span>
+                    {urls.length > 1 && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                        Foto {currentIndex + 1} / {urls.length}
+                      </span>
+                    )}
+                  </h3>
+                  {previewPhoto.subtitle && (
+                    <p className="text-xs text-slate-400 mt-0.5">{previewPhoto.subtitle}</p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={currentUrl}
+                    download={`eviden-kmz-${currentIndex + 1}.jpg`}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Unduh</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPhoto(null)}
+                    className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+              <div className="relative p-4 bg-slate-950/50 flex items-center justify-center max-h-[70vh] overflow-auto">
+                {urls.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhoto((prev) =>
+                        prev ? { ...prev, activeIndex: (currentIndex - 1 + urls.length) % urls.length } : null
+                      )
+                    }
+                    className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-slate-900/85 hover:bg-slate-800 text-white border border-slate-700 flex items-center justify-center shadow-lg cursor-pointer font-bold"
+                  >
+                    ‹
+                  </button>
+                )}
+                <img
+                  src={currentUrl}
+                  alt={previewPhoto.title}
+                  className="max-h-[65vh] w-auto max-w-full rounded-xl object-contain shadow-lg border border-slate-800"
+                />
+                {urls.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhoto((prev) =>
+                        prev ? { ...prev, activeIndex: (currentIndex + 1) % urls.length } : null
+                      )
+                    }
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-slate-900/85 hover:bg-slate-800 text-white border border-slate-700 flex items-center justify-center shadow-lg cursor-pointer font-bold"
+                  >
+                    ›
+                  </button>
+                )}
+              </div>
+              {urls.length > 1 && (
+                <div className="px-4 py-2.5 bg-slate-950 border-t border-slate-800 flex items-center gap-2 overflow-x-auto">
+                  {urls.map((u, i) => (
+                    <button
+                      key={`kmz-thumb-${i}`}
+                      type="button"
+                      onClick={() => setPreviewPhoto((prev) => (prev ? { ...prev, activeIndex: i } : null))}
+                      className={`w-12 h-10 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
+                        i === currentIndex ? 'border-emerald-400 scale-105' : 'border-slate-700 opacity-60 hover:opacity-100'
+                      }`}
+                    >
+                      <img src={u} alt={`Thumb ${i + 1}`} className="w-full h-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

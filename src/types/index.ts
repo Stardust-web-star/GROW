@@ -87,6 +87,7 @@ export interface KmzUploadHistoryRecord {
   importMode: 'gabung' | 'master' | 'pohon';
   pointsCount: number;
   spansCount: number;
+  photosCount?: number;
   feederSummary?: string;
   uploadedByUserId?: string;
   uploadedByName?: string;
@@ -99,6 +100,7 @@ export interface KmzParseResult {
   poles: PoleData[];
   spans: CableSpan[];
   trees?: RowTreeInspection[];
+  photosCount?: number;
   rawKmlText?: string;
 }
 

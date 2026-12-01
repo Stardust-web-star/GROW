@@ -1,8 +1,10 @@
 import { PoleData, CableSpan, MaintenanceWorkOrder, UserAccount } from '../types';
 import {
   savePoleToCloud,
+  savePolesBatchToCloud,
   deletePoleFromCloud,
   saveSpanToCloud,
+  saveSpansBatchToCloud,
   deleteSpanFromCloud,
   saveSpkToCloud,
   deleteSpkFromCloud,
@@ -28,8 +30,10 @@ import { INITIAL_USERS } from '../data/initialUsers';
 
 export {
   savePoleToCloud,
+  savePolesBatchToCloud,
   deletePoleFromCloud,
   saveSpanToCloud,
+  saveSpansBatchToCloud,
   deleteSpanFromCloud,
   saveSpkToCloud,
   deleteSpkFromCloud,

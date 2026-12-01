@@ -1,16 +1,297 @@
 import JSZip from 'jszip';
-import { PoleData, CableSpan, KmzParseResult, ClearanceStatus, PhysicalCondition, PoleType, RowTreeInspection } from '../types';
+import {
+  PoleData,
+  CableSpan,
+  KmzParseResult,
+  ClearanceStatus,
+  PhysicalCondition,
+  PoleType,
+  RowTreeInspection
+} from '../types';
+
+const MAX_EVIDENCE_PHOTOS_PER_POINT = 5;
+const MAX_COMPRESSED_PHOTO_CHARS = 145000;
+
+const ICON_URL_EXCLUSIONS = [
+  'maps.google.com/mapfiles',
+  'maps.gstatic.com/mapfiles',
+  'earth.google.com/images',
+  'www.gstatic.com/mapspro',
+  '/mapfiles/kml/',
+  'pushpin',
+  'paddle',
+  'kml-icons',
+  'placemark_circle',
+  'shaded_dot'
+];
+
+function isIgnoredPinIconUrl(ref: string): boolean {
+  const lower = ref.toLowerCase();
+  return ICON_URL_EXCLUSIONS.some((pattern) => lower.includes(pattern));
+}
+
+function decodeHtmlEntities(input: string): string {
+  if (!input) return '';
+  return input
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
+}
+
+function getDescriptionHtml(pm: Element): string {
+  const descEl = pm.querySelector('description');
+  if (!descEl) return '';
+  const textContent = descEl.textContent?.trim() || '';
+  if (textContent && (textContent.includes('<') || textContent.includes('&lt;'))) {
+    return decodeHtmlEntities(textContent);
+  }
+  try {
+    const serialized = Array.from(descEl.childNodes)
+      .map((node) => new XMLSerializer().serializeToString(node))
+      .join('')
+      .trim();
+    const candidate = serialized || textContent;
+    return decodeHtmlEntities(candidate);
+  } catch {
+    return decodeHtmlEntities(textContent);
+  }
+}
+
+function extractImageRefsFromElement(pm: Element, descHtml: string): string[] {
+  const refs: string[] = [];
+  const seen = new Set<string>();
+
+  const pushRef = (raw?: string | null) => {
+    if (!raw) return;
+    const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+    if (!trimmed) return;
+    if (trimmed.startsWith('#') || trimmed.startsWith('javascript:')) return;
+    if (isIgnoredPinIconUrl(trimmed)) return;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      refs.push(trimmed);
+    }
+  };
+
+  // 1. Parse <img src="..."> in description HTML (CDATA or raw HTML)
+  if (descHtml) {
+    const imgDoubleQuoteRegex = /<img\b[^>]*?\bsrc\s*=\s*"([^"]+)"/gi;
+    const imgSingleQuoteRegex = /<img\b[^>]*?\bsrc\s*=\s*'([^']+)'/gi;
+    const imgUnquotedRegex = /<img\b[^>]*?\bsrc\s*=\s*([^\s"'<>]+)/gi;
+
+    let match: RegExpExecArray | null;
+    while ((match = imgDoubleQuoteRegex.exec(descHtml)) !== null) pushRef(match[1]);
+    while ((match = imgSingleQuoteRegex.exec(descHtml)) !== null) pushRef(match[1]);
+    while ((match = imgUnquotedRegex.exec(descHtml)) !== null) pushRef(match[1]);
+
+    // Also <a href="...jpg|png|webp|..."> inside description
+    const linkRegex = /<a\b[^>]*?\bhref\s*=\s*["']([^"']+\.(?:jpe?g|png|webp|gif|bmp)(?:\?[^"']*)?)["']/gi;
+    while ((match = linkRegex.exec(descHtml)) !== null) pushRef(match[1]);
+
+    // Also inline data:image base64 strings anywhere in description
+    const dataUriRegex = /data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/gi;
+    while ((match = dataUriRegex.exec(descHtml)) !== null) pushRef(match[0]);
+  }
+
+  // 2. Parse <ExtendedData> (<Data name="..."> and <SimpleData name="...">)
+  const dataNodes = Array.from(pm.querySelectorAll('ExtendedData Data, ExtendedData SimpleData'));
+  for (const node of dataNodes) {
+    const attrName = (node.getAttribute('name') || '').trim().toLowerCase();
+    const valueEl = node.tagName.toLowerCase() === 'data' ? node.querySelector('value') : node;
+    const rawVal = valueEl?.textContent?.trim() || '';
+    if (!rawVal) continue;
+
+    if (attrName === 'gx_media_links' || attrName.includes('media_link')) {
+      rawVal.split(/\s+/).forEach((part) => pushRef(part));
+      continue;
+    }
+
+    const isPhotoFieldName = /(photo|foto|image|img|eviden|picture|pic|lampiran|media|attachment|gambar)/i.test(attrName);
+    const looksLikeImageValue =
+      rawVal.startsWith('data:image/') ||
+      /\.(jpe?g|png|webp|gif|bmp)(\?.*)?$/i.test(rawVal);
+
+    if (isPhotoFieldName || looksLikeImageValue) {
+      if (rawVal.startsWith('data:image/')) {
+        pushRef(rawVal);
+      } else {
+        rawVal
+          .split(/[\r\n,;]+|\s+(?=https?:\/\/|files\/|images\/)/i)
+          .forEach((part) => pushRef(part));
+      }
+    }
+  }
+
+  // 3. Parse <gx:Carousel> / <PhotoOverlay> / local <Icon><href> attached directly on Placemark
+  const iconHrefs = Array.from(pm.querySelectorAll('Icon > href, gx\\:Image > gx\\:href, PhotoOverlay Icon > href'));
+  for (const hrefEl of iconHrefs) {
+    const href = hrefEl.textContent?.trim();
+    if (!href) continue;
+    const isLocalImg = !/^https?:\/\//i.test(href) && /\.(jpe?g|png|webp|gif|bmp)$/i.test(href);
+    const isOverlayImg = pm.tagName.toLowerCase() === 'photooverlay' || !!hrefEl.closest('PhotoOverlay');
+    if (isLocalImg || isOverlayImg) {
+      pushRef(href);
+    }
+  }
+
+  return refs;
+}
+
+function normalizeZipPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+function buildZipImageIndex(zip: JSZip): {
+  exactMap: Map<string, JSZip.JSZipObject>;
+  lowerMap: Map<string, JSZip.JSZipObject>;
+  basenameMap: Map<string, JSZip.JSZipObject>;
+  allImages: Array<{ path: string; basenameStem: string; entry: JSZip.JSZipObject }>;
+} {
+  const exactMap = new Map<string, JSZip.JSZipObject>();
+  const lowerMap = new Map<string, JSZip.JSZipObject>();
+  const basenameMap = new Map<string, JSZip.JSZipObject>();
+  const allImages: Array<{ path: string; basenameStem: string; entry: JSZip.JSZipObject }> = [];
+
+  zip.forEach((relativePath, entry) => {
+    if (entry.dir) return;
+    if (!/\.(jpe?g|png|webp|gif|bmp)$/i.test(relativePath)) return;
+
+    const norm = normalizeZipPath(relativePath);
+    const lower = norm.toLowerCase();
+    exactMap.set(norm, entry);
+    lowerMap.set(lower, entry);
+
+    try {
+      const decoded = normalizeZipPath(decodeURIComponent(norm));
+      exactMap.set(decoded, entry);
+      lowerMap.set(decoded.toLowerCase(), entry);
+    } catch {
+      // ignore invalid URI encoding
+    }
+
+    const base = lower.split('/').pop() || lower;
+    if (!basenameMap.has(base)) {
+      basenameMap.set(base, entry);
+    }
+
+    const stem = base.replace(/\.[^.]+$/, '');
+    if (!isIgnoredPinIconUrl(lower) && !lower.startsWith('icons/')) {
+      allImages.push({ path: lower, basenameStem: stem, entry });
+    }
+  });
+
+  return { exactMap, lowerMap, basenameMap, allImages };
+}
+
+function lookupZipEntry(
+  ref: string,
+  kmlDirPrefix: string,
+  index: ReturnType<typeof buildZipImageIndex>
+): JSZip.JSZipObject | undefined {
+  const cleaned = normalizeZipPath(ref.split('?')[0].split('#')[0]);
+  const candidates = [cleaned, kmlDirPrefix ? `${kmlDirPrefix}${cleaned}` : cleaned];
+  try {
+    const decoded = normalizeZipPath(decodeURIComponent(cleaned));
+    candidates.push(decoded);
+    if (kmlDirPrefix) candidates.push(`${kmlDirPrefix}${decoded}`);
+  } catch {
+    // ignore
+  }
+
+  for (const c of candidates) {
+    const exact = index.exactMap.get(c);
+    if (exact) return exact;
+    const lower = index.lowerMap.get(c.toLowerCase());
+    if (lower) return lower;
+  }
+
+  const base = cleaned.toLowerCase().split('/').pop() || '';
+  if (base) {
+    return index.basenameMap.get(base);
+  }
+  return undefined;
+}
+
+async function compressImageSourceToDataUrl(
+  source: Blob | string,
+  maxChars: number = MAX_COMPRESSED_PHOTO_CHARS
+): Promise<string | null> {
+  if (typeof source === 'string' && source.startsWith('data:image/') && source.length <= maxChars) {
+    return source;
+  }
+
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    if (typeof source === 'string') return source;
+    return null;
+  }
+
+  const objectUrl = typeof source === 'string' ? source : URL.createObjectURL(source);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode error'));
+      el.src = objectUrl;
+    });
+
+    const render = (maxDim: number, quality: number): string => {
+      let width = img.naturalWidth || img.width || 800;
+      let height = img.naturalHeight || img.height || 600;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.max(1, Math.round((height * maxDim) / width));
+          width = maxDim;
+        } else {
+          width = Math.max(1, Math.round((width * maxDim) / height));
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(img, 0, 0, width, height);
+      return canvas.toDataURL('image/jpeg', quality);
+    };
+
+    const attempts: Array<[number, number]> = [
+      [880, 0.78],
+      [760, 0.66],
+      [640, 0.55],
+      [520, 0.44]
+    ];
+
+    let output = '';
+    for (const [dim, q] of attempts) {
+      output = render(dim, q);
+      if (output && output.length <= maxChars) {
+        return output;
+      }
+    }
+    return output && output.length <= 450000 ? output : null;
+  } catch {
+    return null;
+  } finally {
+    if (typeof source !== 'string') {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
 
 export async function parseKmzOrKmlFile(file: File): Promise<KmzParseResult> {
   const fileName = file.name;
   let kmlText = '';
+  let zip: JSZip | null = null;
+  let kmlDirPrefix = '';
 
   if (fileName.toLowerCase().endsWith('.kmz')) {
-    const zip = await JSZip.loadAsync(file);
+    zip = await JSZip.loadAsync(file);
     let kmlFile = zip.file('doc.kml');
-    
+
     if (!kmlFile) {
-      // Find any file ending with .kml
       const kmlFiles = zip.file(/\.kml$/i);
       if (kmlFiles.length > 0) {
         kmlFile = kmlFiles[0];
@@ -21,6 +302,8 @@ export async function parseKmzOrKmlFile(file: File): Promise<KmzParseResult> {
       throw new Error('Tidak ditemukan file doc.kml di dalam arsip KMZ ini.');
     }
 
+    const lastSlash = kmlFile.name.lastIndexOf('/');
+    kmlDirPrefix = lastSlash >= 0 ? kmlFile.name.slice(0, lastSlash + 1) : '';
     kmlText = await kmlFile.async('string');
   } else if (fileName.toLowerCase().endsWith('.kml')) {
     kmlText = await file.text();
@@ -28,10 +311,15 @@ export async function parseKmzOrKmlFile(file: File): Promise<KmzParseResult> {
     throw new Error('Format file tidak didukung. Harap unggah file .kmz atau .kml dari Google Earth.');
   }
 
-  return parseKmlContent(kmlText, fileName);
+  return parseKmlContentWithAssets(kmlText, fileName, zip, kmlDirPrefix);
 }
 
-export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.kmz'): KmzParseResult {
+interface ParsedInternalResult {
+  result: KmzParseResult;
+  pointImageRefs: string[][];
+}
+
+function buildParsedObjectsFromKml(kmlText: string, fileName: string): ParsedInternalResult {
   const parser = new DOMParser();
   const xmlDoc = parser.parseFromString(kmlText, 'text/xml');
 
@@ -40,18 +328,19 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
     throw new Error('Gagal membaca struktur XML KML. Pastikan file Google Earth valid.');
   }
 
-  const placemarks = Array.from(xmlDoc.querySelectorAll('Placemark'));
+  // Include both <Placemark> and <PhotoOverlay> elements that have coordinates
+  const pointContainers = Array.from(xmlDoc.querySelectorAll('Placemark, PhotoOverlay'));
   const poles: PoleData[] = [];
   const spans: CableSpan[] = [];
   const trees: RowTreeInspection[] = [];
+  const pointImageRefs: string[][] = [];
   const batchTimestamp = Date.now();
   const nowIso = new Date(batchTimestamp).toISOString();
 
   let poleCounter = 1;
 
-  placemarks.forEach((pm) => {
+  pointContainers.forEach((pm) => {
     const nameEl = pm.querySelector('name');
-    const descEl = pm.querySelector('description');
     const pointEl = pm.querySelector('Point coordinates');
     const lineStringEl = pm.querySelector('LineString coordinates');
 
@@ -70,8 +359,16 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
     }
 
     const rawName = nameEl?.textContent?.trim() || `Tiang KMZ ${poleCounter}`;
-    const description = descEl?.textContent?.trim() || '';
-    const plainDesc = description.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const descHtml = getDescriptionHtml(pm);
+    const plainDesc = descHtml
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const imageRefs = extractImageRefsFromElement(pm, descHtml);
 
     // Handle Point (Pole or Tree candidate)
     if (pointEl && pointEl.textContent) {
@@ -82,17 +379,21 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
         const lat = parseFloat(parts[1]);
 
         if (!isNaN(lat) && !isNaN(lng)) {
-          // Check if description has clearance or physical condition keywords
-          let clearance = extractClearanceFromDesc(description);
-          let condition = extractConditionFromDesc(description);
-          let poleType = extractTypeFromName(rawName);
-          const detectedFeeder = detectFeederFromText(`${rawName} ${folderName}`, description);
+          const clearance = extractClearanceFromDesc(plainDesc || descHtml);
+          const condition = extractConditionFromDesc(plainDesc || descHtml);
+          const poleType = extractTypeFromName(rawName);
+          const detectedFeeder = detectFeederFromText(`${rawName} ${folderName}`, plainDesc);
 
           const poleId = generatePoleId(rawName, poleCounter);
           const clearanceStatus = getClearanceStatus(clearance, poleType);
           const isViolation = checkIsRowViolation(clearance, poleType);
 
-          const cleanLocation = extractLocationFromDesc(description) || folderName || `Area ${detectedFeeder} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+          const cleanLocation =
+            extractLocationFromDesc(descHtml) ||
+            folderName ||
+            `Area ${detectedFeeder} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+
+          const conciseNote = plainDesc ? ` · ${plainDesc.slice(0, 140)}` : '';
 
           poles.push({
             id: poleId,
@@ -111,7 +412,7 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
             clearanceStatus: clearanceStatus,
             clearanceObject: isViolation ? 'Pohon Kelapa/Pala / Bangunan' : 'Bebas',
             spkStatus: isViolation || condition !== 'Baik' ? 'SPK Diterbitkan' : 'Belum SPK',
-            notes: `Tiang ${poleType} (${rawName}) - Jalur ${detectedFeeder}`,
+            notes: `Tiang ${poleType} (${rawName}) - Jalur ${detectedFeeder}${conciseNote}`,
             inspectionHistory: [
               {
                 id: `INS-KMZ-${poleCounter}`,
@@ -122,7 +423,7 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
                 cableClearanceMeters: clearance,
                 clearanceObject: isViolation ? 'Pohon / Bangunan Terdeteksi' : 'Bebas',
                 actionTaken: 'Import File KMZ Google Earth',
-                notes: `Berhasil diproses dari file ${fileName}`
+                notes: `Berhasil diproses dari file ${fileName}${conciseNote}`
               }
             ],
             kmlSource: fileName
@@ -134,12 +435,22 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
             lowerCombined.includes('sudah rabas') ||
             lowerCombined.includes('selesai');
 
+          // Build clear tree label (combine short code/number with description like "19 — P.kelapa")
+          const cleanName = nameEl?.textContent?.trim() || `Pohon ROW ${poleCounter}`;
+          const isShortLabel = cleanName.length <= 16;
+          const hasUsefulShortDesc =
+            plainDesc.length > 0 &&
+            plainDesc.length <= 64 &&
+            !plainDesc.toLowerCase().startsWith('http') &&
+            plainDesc.toLowerCase() !== cleanName.toLowerCase();
+          const treeTitle = (isShortLabel && hasUsefulShortDesc ? `${cleanName} — ${plainDesc}` : cleanName).slice(0, 128);
+
           trees.push({
             id: `TREE-KMZ-${batchTimestamp}-${String(poleCounter).padStart(3, '0')}`,
             waktu: nowIso,
             penyulang: detectedFeeder,
             section: cleanLocation.slice(0, 256),
-            pohon: (nameEl?.textContent?.trim() || `Pohon ROW ${poleCounter}`).slice(0, 128),
+            pohon: treeTitle,
             lat,
             lng,
             evidenSebelumList: [],
@@ -147,11 +458,12 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
             inspektor: 'Inspektor 1',
             eksekutor: 'Tim Putih',
             keteranganEksekusi: isAlreadyExecuted ? 'Sudah Eksekusi' : 'Belum Eksekusi',
-            catatan: `Diimpor dari ${fileName}${plainDesc ? ` — ${plainDesc}` : ''}`.slice(0, 950),
+            catatan: (plainDesc ? `${plainDesc} · File: ${fileName}` : `Diimpor dari ${fileName}`).slice(0, 950),
             createdAt: nowIso,
             updatedAt: nowIso
           });
 
+          pointImageRefs.push(imageRefs);
           poleCounter++;
         }
       }
@@ -171,12 +483,124 @@ export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.km
   spans.push(...autoSpans);
 
   return {
-    fileName,
-    poles,
-    spans,
-    trees,
-    rawKmlText: kmlText
+    result: {
+      fileName,
+      poles,
+      spans,
+      trees,
+      photosCount: 0,
+      rawKmlText: kmlText
+    },
+    pointImageRefs
   };
+}
+
+async function parseKmlContentWithAssets(
+  kmlText: string,
+  fileName: string,
+  zip: JSZip | null,
+  kmlDirPrefix: string
+): Promise<KmzParseResult> {
+  const { result, pointImageRefs } = buildParsedObjectsFromKml(kmlText, fileName);
+  const zipIndex = zip ? buildZipImageIndex(zip) : null;
+  const resolvedCache = new Map<string, Promise<string | null>>();
+
+  const resolveSingleRef = (ref: string): Promise<string | null> => {
+    const cacheKey = ref.trim();
+    const existing = resolvedCache.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      if (cacheKey.startsWith('data:image/')) {
+        return await compressImageSourceToDataUrl(cacheKey);
+      }
+      if (/^https?:\/\//i.test(cacheKey)) {
+        return cacheKey.length <= 2048 ? cacheKey : null;
+      }
+      if (zipIndex) {
+        const entry = lookupZipEntry(cacheKey, kmlDirPrefix, zipIndex);
+        if (entry) {
+          const blob = await entry.async('blob');
+          const compressed = await compressImageSourceToDataUrl(blob);
+          return compressed;
+        }
+      }
+      return null;
+    })();
+
+    resolvedCache.set(cacheKey, promise);
+    return promise;
+  };
+
+  let totalPhotos = 0;
+
+  // Process points with bounded concurrency (4 at a time)
+  const totalPoints = result.poles.length;
+  const CONCURRENCY = 4;
+
+  const processIndex = async (idx: number) => {
+    const pole = result.poles[idx];
+    const tree = result.trees?.[idx];
+    let refs = [...(pointImageRefs[idx] || [])];
+
+    // Fallback: if placemark had no explicit image tag, check zip entries matching exact name stem
+    if (refs.length === 0 && zipIndex && zipIndex.allImages.length > 0) {
+      const cleanNameStem = (pole.code || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const rawNameStem = (tree?.pohon.split('—')[0] || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      const matchEntries = zipIndex.allImages.filter((img) => {
+        const stem = img.basenameStem.toLowerCase();
+        if (rawNameStem && (stem === rawNameStem || stem.startsWith(`${rawNameStem}_`) || stem.startsWith(`${rawNameStem}-`))) {
+          return true;
+        }
+        if (cleanNameStem && cleanNameStem.length >= 2 && (stem === cleanNameStem || stem.startsWith(`${cleanNameStem}_`))) {
+          return true;
+        }
+        return false;
+      });
+      refs = matchEntries.slice(0, MAX_EVIDENCE_PHOTOS_PER_POINT).map((m) => m.path);
+    }
+
+    if (refs.length === 0) return;
+
+    const resolvedPhotos: string[] = [];
+    for (const ref of refs) {
+      if (resolvedPhotos.length >= MAX_EVIDENCE_PHOTOS_PER_POINT) break;
+      const dataUrlOrUrl = await resolveSingleRef(ref);
+      if (dataUrlOrUrl && !resolvedPhotos.includes(dataUrlOrUrl)) {
+        resolvedPhotos.push(dataUrlOrUrl);
+      }
+    }
+
+    if (resolvedPhotos.length > 0) {
+      totalPhotos += resolvedPhotos.length;
+
+      pole.photoUrl = resolvedPhotos[0];
+      pole.photos = resolvedPhotos;
+      if (pole.inspectionHistory && pole.inspectionHistory.length > 0) {
+        pole.inspectionHistory[0].photoUrl = resolvedPhotos[0];
+      }
+
+      if (tree) {
+        tree.evidenSebelumList = resolvedPhotos;
+        tree.evidenSebelum = resolvedPhotos[0];
+      }
+    }
+  };
+
+  for (let start = 0; start < totalPoints; start += CONCURRENCY) {
+    const batch: Promise<void>[] = [];
+    for (let j = start; j < Math.min(start + CONCURRENCY, totalPoints); j++) {
+      batch.push(processIndex(j));
+    }
+    await Promise.all(batch);
+  }
+
+  result.photosCount = totalPhotos;
+  return result;
+}
+
+export function parseKmlContent(kmlText: string, fileName: string = 'Uploaded.kmz'): KmzParseResult {
+  return buildParsedObjectsFromKml(kmlText, fileName).result;
 }
 
 function generatePoleId(name: string, index: number): string {
@@ -224,8 +648,6 @@ export function checkIsRowViolation(clearance: number, type: PoleType): boolean 
 }
 
 export function getClearanceStatus(clearance: number, type: PoleType = 'TM'): ClearanceStatus {
-  const minReq = getMinRowRequirement(type);
-  
   if (type === 'TR') {
     if (clearance < 0.5) return 'Bahaya Kritis JTR (<0.5m)';
     if (clearance < 1.0) return 'Pelanggaran ROW JTR (<1.0m)';
@@ -293,7 +715,13 @@ function extractLocationFromDesc(desc: string): string | null {
   const lines = desc.split('\n');
   for (const line of lines) {
     const clean = line.replace(/<[^>]*>/g, '').trim();
-    if (clean.toLowerCase().includes('jl') || clean.toLowerCase().includes('jalan') || clean.toLowerCase().includes('desa') || clean.toLowerCase().includes('passo') || clean.toLowerCase().includes('baguala')) {
+    if (
+      clean.toLowerCase().includes('jl') ||
+      clean.toLowerCase().includes('jalan') ||
+      clean.toLowerCase().includes('desa') ||
+      clean.toLowerCase().includes('passo') ||
+      clean.toLowerCase().includes('baguala')
+    ) {
       return clean;
     }
   }
@@ -302,12 +730,14 @@ function extractLocationFromDesc(desc: string): string | null {
 
 export function calculateHaversineDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371000; // Earth radius in meters
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
 }
@@ -323,7 +753,7 @@ export function generateNearestNeighborCableSpans(poles: PoleData[]): CableSpan[
 
   // Group poles strictly by feeder
   const polesByFeeder = new Map<string, PoleData[]>();
-  poles.forEach(p => {
+  poles.forEach((p) => {
     const list = polesByFeeder.get(p.feeder) || [];
     list.push(p);
     polesByFeeder.set(p.feeder, list);
@@ -336,10 +766,10 @@ export function generateNearestNeighborCableSpans(poles: PoleData[]): CableSpan[
     const MAX_DEGREE = 2; // Linear overhead topology
 
     const degrees = new Map<string, number>();
-    feederPoles.forEach(p => degrees.set(p.id, 0));
+    feederPoles.forEach((p) => degrees.set(p.id, 0));
 
     const existingConnections = new Set<string>();
-    const getConnectionKey = (id1: string, id2: string) => 
+    const getConnectionKey = (id1: string, id2: string) =>
       id1 < id2 ? `${id1}_${id2}` : `${id2}_${id1}`;
 
     interface CandidatePair {
@@ -353,10 +783,12 @@ export function generateNearestNeighborCableSpans(poles: PoleData[]): CableSpan[
     for (let i = 0; i < feederPoles.length; i++) {
       for (let j = i + 1; j < feederPoles.length; j++) {
         const dist = calculateHaversineDistanceMeters(
-          feederPoles[i].lat, feederPoles[i].lng,
-          feederPoles[j].lat, feederPoles[j].lng
+          feederPoles[i].lat,
+          feederPoles[i].lng,
+          feederPoles[j].lat,
+          feederPoles[j].lng
         );
-        if (dist <= MAX_SPAN_DISTANCE_METERS && dist > 1) { // dist > 1m to avoid exact duplicate points
+        if (dist <= MAX_SPAN_DISTANCE_METERS && dist > 1) {
           pairs.push({ p1: feederPoles[i], p2: feederPoles[j], dist });
         }
       }

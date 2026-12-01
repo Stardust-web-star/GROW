@@ -22,7 +22,8 @@
         "clearanceObject": { "type": "string", "maxLength": 128, "description": "Object near the line" },
         "spkStatus": { "type": "string", "enum": ["Belum SPK", "SPK Diterbitkan", "Selesai Dikerjakan"], "description": "Work order status" },
         "notes": { "type": "string", "maxLength": 1000, "description": "Additional notes" },
-        "photoUrl": { "type": "string", "maxLength": 2048, "description": "Photo URL" },
+        "photoUrl": { "type": "string", "maxLength": 500000, "description": "Primary photo URL" },
+        "photos": { "type": "array", "description": "Evidence photos array (up to 5 photos)" },
         "updatedAt": { "type": "string", "maxLength": 64, "description": "Last updated timestamp" }
       },
       "required": ["id", "code", "feeder", "lat", "lng"]
@@ -140,6 +141,7 @@
         "importMode": { "type": "string", "enum": ["gabung", "master", "pohon"], "description": "Import action mode" },
         "pointsCount": { "type": "number", "description": "Total coordinate points imported" },
         "spansCount": { "type": "number", "description": "Total cable spans generated (for pole imports)" },
+        "photosCount": { "type": "number", "description": "Total evidence photos extracted from KMZ/KML" },
         "feederSummary": { "type": "string", "maxLength": 512, "description": "Detected feeder summary" },
         "uploadedByUserId": { "type": "string", "maxLength": 64, "description": "User ID of uploader" },
         "uploadedByName": { "type": "string", "maxLength": 128, "description": "Display name of uploader" },

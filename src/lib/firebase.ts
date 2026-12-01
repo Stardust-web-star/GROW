@@ -271,18 +271,110 @@ export function sanitizeForFirestore<T>(data: T): T {
 
 // Direct cloud mutation methods
 export async function savePoleToCloud(pole: PoleData) {
-  const cleanId = (pole.id || `POLE-${Date.now()}`).trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_');
+  const cleanId = (pole.id || `POLE-${Date.now()}`).trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_').slice(0, 128);
   const path = `poles/${cleanId}`;
   try {
+    const cleanPhotos = (Array.isArray(pole.photos) ? pole.photos : [])
+      .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+      .slice(0, 5);
+    const cleanPhotoUrl =
+      typeof pole.photoUrl === 'string' && pole.photoUrl.length > 0 && pole.photoUrl.length <= 500000
+        ? pole.photoUrl
+        : cleanPhotos[0];
+
     const dataToSave = sanitizeForFirestore({
       ...pole,
       id: cleanId,
+      code: String(pole.code || cleanId).slice(0, 128),
+      feeder: String(pole.feeder || 'FEEDER PASSO').slice(0, 128),
       lat: Number(pole.lat),
       lng: Number(pole.lng),
+      locationName: pole.locationName ? String(pole.locationName).slice(0, 256) : undefined,
+      notes: pole.notes ? String(pole.notes).slice(0, 2000) : undefined,
+      photoUrl: cleanPhotoUrl,
+      photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
       updatedAt: new Date().toISOString()
     });
     await setDoc(doc(db, 'poles', cleanId), dataToSave, { merge: true });
     console.log(`[Firestore Sync] ✅ Pole ${cleanId} saved to cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function savePolesBatchToCloud(poles: PoleData[]) {
+  if (!poles || poles.length === 0) return;
+  const path = 'poles';
+  try {
+    const nowIso = new Date().toISOString();
+    const BATCH_LIMIT = 150;
+    for (let i = 0; i < poles.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      const chunk = poles.slice(i, i + BATCH_LIMIT);
+      for (const pole of chunk) {
+        const cleanId = (pole.id || `POLE-${Date.now()}`)
+          .trim()
+          .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+          .slice(0, 128);
+        const cleanPhotos = (Array.isArray(pole.photos) ? pole.photos : [])
+          .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+          .slice(0, 5);
+        const cleanPhotoUrl =
+          typeof pole.photoUrl === 'string' && pole.photoUrl.length > 0 && pole.photoUrl.length <= 500000
+            ? pole.photoUrl
+            : cleanPhotos[0];
+
+        const dataToSave = sanitizeForFirestore({
+          ...pole,
+          id: cleanId,
+          code: String(pole.code || cleanId).slice(0, 128),
+          feeder: String(pole.feeder || 'FEEDER PASSO').slice(0, 128),
+          lat: Number(pole.lat),
+          lng: Number(pole.lng),
+          locationName: pole.locationName ? String(pole.locationName).slice(0, 256) : undefined,
+          notes: pole.notes ? String(pole.notes).slice(0, 2000) : undefined,
+          photoUrl: cleanPhotoUrl,
+          photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
+          updatedAt: nowIso
+        });
+        batch.set(doc(db, 'poles', cleanId), dataToSave, { merge: true });
+      }
+      await batch.commit();
+    }
+    console.log(`[Firestore Sync] ✅ Batch saved ${poles.length} poles to cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveSpansBatchToCloud(spans: CableSpan[]) {
+  if (!spans || spans.length === 0) return;
+  const path = 'spans';
+  try {
+    const nowIso = new Date().toISOString();
+    const BATCH_LIMIT = 250;
+    for (let i = 0; i < spans.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      const chunk = spans.slice(i, i + BATCH_LIMIT);
+      for (const span of chunk) {
+        const cleanId = (span.id || `SPAN-${Date.now()}`)
+          .trim()
+          .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+          .slice(0, 128);
+        const dataToSave = sanitizeForFirestore({
+          ...span,
+          id: cleanId,
+          fromPoleId: String(span.fromPoleId || '').slice(0, 128),
+          toPoleId: String(span.toPoleId || '').slice(0, 128),
+          lengthMeters: Number(span.lengthMeters || 0),
+          clearanceMeters: Number(span.clearanceMeters || 0),
+          updatedAt: nowIso
+        });
+        batch.set(doc(db, 'spans', cleanId), dataToSave, { merge: true });
+      }
+      await batch.commit();
+    }
+    console.log(`[Firestore Sync] ✅ Batch saved ${spans.length} spans to cloud.`);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -514,6 +606,7 @@ export async function saveKmzUploadHistoryToCloud(record: KmzUploadHistoryRecord
             : 'gabung',
       pointsCount: Math.max(0, Number(record.pointsCount || 0)),
       spansCount: Math.max(0, Number(record.spansCount || 0)),
+      photosCount: typeof record.photosCount === 'number' ? Math.max(0, record.photosCount) : undefined,
       feederSummary: record.feederSummary ? String(record.feederSummary).slice(0, 512) : undefined,
       uploadedByUserId: record.uploadedByUserId ? String(record.uploadedByUserId).slice(0, 64) : undefined,
       uploadedByName: record.uploadedByName ? String(record.uploadedByName).slice(0, 128) : undefined,

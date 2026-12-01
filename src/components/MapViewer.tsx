@@ -1666,13 +1666,16 @@ export const MapViewer: React.FC<MapViewerProps> = ({
 
           <!-- Foto Kondisi Tiang Section (Compact) -->
           <div class="pole-photo-box" style="margin-bottom:6px;">
-            ${pole.photoUrl ? `
+            ${(() => {
+              const polePhotos = (Array.isArray(pole.photos) && pole.photos.length > 0 ? pole.photos : pole.photoUrl ? [pole.photoUrl] : []).filter(Boolean).slice(0, 5);
+              if (polePhotos.length > 0) {
+                return `
               <div style="border-radius:6px; overflow:hidden; border:1px solid #cbd5e1; background:#f8fafc;">
-                <div class="btn-zoom-pole-img" style="position:relative; width:100%; height:85px; cursor:pointer; background:#0f172a;" title="Klik untuk perbesar foto">
-                  <img src="${pole.photoUrl}" alt="Kondisi Tiang ${pole.code}" style="width:100%; height:100%; object-fit:cover;" />
-                  <div style="position:absolute; bottom:0; inset-x:0; background:linear-gradient(to top, rgba(0,0,0,0.8), transparent); padding:2px 6px; color:white; font-size:9.5px; font-weight:700; display:flex; justify-content:space-between; align-items:center;">
-                    <span>📸 Foto Tiang</span>
-                    <span style="font-size:9px; background:rgba(255,255,255,0.3); padding:1px 4px; border-radius:3px;">🔍 Zoom</span>
+                <div class="btn-zoom-pole-img" style="position:relative; width:100%; height:96px; cursor:pointer; background:#0f172a;" title="Klik foto untuk memperbesar">
+                  <img src="${polePhotos[0]}" alt="Kondisi Tiang ${pole.code}" style="width:100%; height:100%; object-fit:cover;" />
+                  <div style="position:absolute; bottom:0; left:0; right:0; background:linear-gradient(to top, rgba(0,0,0,0.85), transparent); padding:3px 6px; color:white; font-size:9.5px; font-weight:700; display:flex; justify-content:space-between; align-items:center;">
+                    <span>📸 Foto Eviden${polePhotos.length > 1 ? ` (${polePhotos.length})` : ''}</span>
+                    <span style="font-size:9px; background:rgba(255,255,255,0.28); padding:1px 5px; border-radius:3px;">🔍 Perbesar</span>
                   </div>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; padding:3px 8px; font-size:10.5px; background:#f1f5f9; border-top:1px solid #cbd5e1;">
@@ -1685,12 +1688,15 @@ export const MapViewer: React.FC<MapViewerProps> = ({
                   </button>
                 </div>
               </div>
-            ` : `
+                `;
+              }
+              return `
               <label style="display:flex; align-items:center; justify-content:center; gap:5px; background:#f0f9ff; border:1px dashed #0284c7; border-radius:6px; padding:6px 8px; cursor:pointer; color:#0284c7; font-size:11px; font-weight:700;" class="dropzone-pole-photo">
                 <span>📷 Unggah Foto Kondisi Tiang</span>
                 <input type="file" accept="image/*" class="input-pole-photo" style="display:none;" />
               </label>
-            `}
+              `;
+            })()}
           </div>
 
           <!-- Navigasi ke Tiang: Primary Action -->
@@ -1720,13 +1726,24 @@ export const MapViewer: React.FC<MapViewerProps> = ({
           ` : ''}
         `;
 
+        const getCurrentPolePhotos = () =>
+          (Array.isArray(pole.photos) && pole.photos.length > 0
+            ? pole.photos
+            : pole.photoUrl
+              ? [pole.photoUrl]
+              : []
+          ).filter(Boolean).slice(0, 5);
+
         const bindPolePhotoEvents = () => {
           const zoomBtn = popupContent.querySelector('.btn-zoom-pole-img');
-          if (zoomBtn && pole.photoUrl) {
+          const currentPhotos = getCurrentPolePhotos();
+          if (zoomBtn && currentPhotos.length > 0) {
             zoomBtn.addEventListener('click', (ev) => {
               ev.stopPropagation();
               setPreviewPhoto({
-                url: pole.photoUrl!,
+                url: currentPhotos[0],
+                urls: currentPhotos,
+                activeIndex: 0,
                 title: `Tiang ${pole.id} (${pole.code})`,
                 subtitle: `${pole.locationName} · ${pole.feeder} · Kondisi: ${pole.physicalCondition}`
               });
@@ -1744,9 +1761,11 @@ export const MapViewer: React.FC<MapViewerProps> = ({
               }
               try {
                 const base64 = await compressImageFile(file);
+                const nextPhotos = [base64, ...getCurrentPolePhotos().filter(u => u !== base64)].slice(0, 5);
                 pole.photoUrl = base64;
+                pole.photos = nextPhotos;
                 if (onUpdatePole) {
-                  onUpdatePole({ ...pole, photoUrl: base64 });
+                  onUpdatePole({ ...pole, photoUrl: base64, photos: nextPhotos });
                 }
                 renderPolePhotoSection();
               } catch (err) {
@@ -1761,8 +1780,9 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             delBtn.addEventListener('click', (ev) => {
               ev.stopPropagation();
               pole.photoUrl = undefined;
+              pole.photos = [];
               if (onUpdatePole) {
-                onUpdatePole({ ...pole, photoUrl: undefined });
+                onUpdatePole({ ...pole, photoUrl: undefined, photos: [] });
               }
               renderPolePhotoSection();
             });
@@ -1772,14 +1792,15 @@ export const MapViewer: React.FC<MapViewerProps> = ({
         const renderPolePhotoSection = () => {
           const photoBox = popupContent.querySelector('.pole-photo-box');
           if (!photoBox) return;
-          if (pole.photoUrl) {
+          const currentPhotos = getCurrentPolePhotos();
+          if (currentPhotos.length > 0) {
             photoBox.innerHTML = `
               <div style="border-radius:6px; overflow:hidden; border:1px solid #cbd5e1; background:#f8fafc;">
-                <div class="btn-zoom-pole-img" style="position:relative; width:100%; height:85px; cursor:pointer; background:#0f172a;" title="Klik untuk perbesar foto">
-                  <img src="${pole.photoUrl}" alt="Kondisi Tiang ${pole.code}" style="width:100%; height:100%; object-fit:cover;" />
-                  <div style="position:absolute; bottom:0; inset-x:0; background:linear-gradient(to top, rgba(0,0,0,0.75), transparent); padding:2px 6px; color:white; font-size:9.5px; font-weight:700; display:flex; justify-content:space-between; align-items:center;">
-                    <span>📸 Foto Tiang</span>
-                    <span style="font-size:9px; background:rgba(255,255,255,0.25); padding:1px 4px; border-radius:3px;">🔍 Zoom</span>
+                <div class="btn-zoom-pole-img" style="position:relative; width:100%; height:96px; cursor:pointer; background:#0f172a;" title="Klik foto untuk memperbesar">
+                  <img src="${currentPhotos[0]}" alt="Kondisi Tiang ${pole.code}" style="width:100%; height:100%; object-fit:cover;" />
+                  <div style="position:absolute; bottom:0; left:0; right:0; background:linear-gradient(to top, rgba(0,0,0,0.85), transparent); padding:3px 6px; color:white; font-size:9.5px; font-weight:700; display:flex; justify-content:space-between; align-items:center;">
+                    <span>📸 Foto Eviden${currentPhotos.length > 1 ? ` (${currentPhotos.length})` : ''}</span>
+                    <span style="font-size:9px; background:rgba(255,255,255,0.28); padding:1px 5px; border-radius:3px;">🔍 Perbesar</span>
                   </div>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; padding:3px 8px; font-size:10.5px; background:#f1f5f9; border-top:1px solid #cbd5e1;">
@@ -2449,6 +2470,12 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             <span>🕒 ${readableTime}</span>
             <span style="font-family:monospace; color:#0284c7; font-weight:700;">${Number(tree.lat).toFixed(5)}, ${Number(tree.lng).toFixed(5)}</span>
           </div>
+
+          ${tree.catatan ? `
+            <div style="font-size:10px; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:4px 7px; margin-bottom:6px; line-height:1.35; max-height:42px; overflow:hidden;">
+              📝 ${String(tree.catatan).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+            </div>
+          ` : ''}
 
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
             ${beforeImgHtml}

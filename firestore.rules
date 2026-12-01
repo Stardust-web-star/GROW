@@ -44,6 +44,7 @@ service cloud.firestore {
              (!('spkStatus' in data) || (data.spkStatus is string && data.spkStatus.size() <= 64)) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 2048)) &&
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000)) &&
+             (!('photos' in data) || data.photos == null || (data.photos is list && data.photos.size() <= 5 && (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 160000)))) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -174,6 +175,7 @@ service cloud.firestore {
              data.importMode is string && data.importMode in ['gabung', 'master', 'pohon'] &&
              data.pointsCount is number && data.pointsCount >= 0 &&
              data.spansCount is number && data.spansCount >= 0 &&
+             (!('photosCount' in data) || data.photosCount == null || (data.photosCount is number && data.photosCount >= 0)) &&
              data.uploadedAt is string && data.uploadedAt.size() <= 64 &&
              (!('fileSizeBytes' in data) || data.fileSizeBytes == null || (data.fileSizeBytes is number && data.fileSizeBytes >= 0)) &&
              (!('feederSummary' in data) || data.feederSummary == null || (data.feederSummary is string && data.feederSummary.size() <= 512)) &&

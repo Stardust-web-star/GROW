@@ -19,8 +19,10 @@ import { WhatsAppReportModal, ReportCategory } from './components/WhatsAppReport
 import { Plus, X } from 'lucide-react';
 import {
   savePoleToCloud,
+  savePolesBatchToCloud,
   deletePoleFromCloud,
   saveSpanToCloud,
+  saveSpansBatchToCloud,
   deleteSpanFromCloud,
   saveSpkToCloud,
   deleteSpkFromCloud,
@@ -615,7 +617,7 @@ export default function App() {
     importedPoles: PoleData[],
     importedSpans: CableSpan[],
     replaceExisting: boolean,
-    fileMeta?: { fileName: string; fileSizeBytes?: number }
+    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => {
     try {
       if (replaceExisting) {
@@ -633,12 +635,26 @@ export default function App() {
         setSpans(prev => [...importedSpans, ...prev]);
       }
 
-      // Save key new poles to Firestore
-      for (const p of importedPoles.slice(0, 50)) {
-        savePoleToCloud(p).catch(() => {});
+      // Persist all poles carrying evidence photos plus up to 500 poles/spans to Cloud Firestore
+      const polesWithPhotos = importedPoles.filter(
+        (p) => Boolean(p.photoUrl) || (Array.isArray(p.photos) && p.photos.length > 0)
+      );
+      const polesWithoutPhotos = importedPoles.filter(
+        (p) => !p.photoUrl && (!Array.isArray(p.photos) || p.photos.length === 0)
+      );
+      const polesToSync = [
+        ...polesWithPhotos,
+        ...polesWithoutPhotos.slice(0, Math.max(0, 500 - polesWithPhotos.length))
+      ];
+      if (polesToSync.length > 0) {
+        savePolesBatchToCloud(polesToSync).catch((err) => {
+          console.error('Error batch saving KMZ poles to Cloud Firestore:', err);
+        });
       }
-      for (const s of importedSpans.slice(0, 50)) {
-        saveSpanToCloud(s).catch(() => {});
+      if (importedSpans.length > 0) {
+        saveSpansBatchToCloud(importedSpans.slice(0, 500)).catch((err) => {
+          console.error('Error batch saving KMZ spans to Cloud Firestore:', err);
+        });
       }
 
       try {
@@ -649,6 +665,13 @@ export default function App() {
         });
       } catch (e) {}
 
+      const detectedPhotosCount =
+        fileMeta?.photosCount ??
+        importedPoles.reduce(
+          (sum, p) => sum + (Array.isArray(p.photos) && p.photos.length > 0 ? p.photos.length : p.photoUrl ? 1 : 0),
+          0
+        );
+
       const uniqueFeeders = Array.from(new Set(importedPoles.map((p) => p.feeder).filter(Boolean)));
       await recordKmzUploadHistory({
         id: `UPL-${Date.now()}`,
@@ -658,6 +681,7 @@ export default function App() {
         importMode: replaceExisting ? 'master' : 'gabung',
         pointsCount: importedPoles.length,
         spansCount: importedSpans.length,
+        photosCount: detectedPhotosCount,
         feederSummary: uniqueFeeders.slice(0, 4).join(', ') + (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
         uploadedByUserId: currentUser?.userId || '9925045ZY',
         uploadedByName: currentUser?.name || 'Administrator',
@@ -672,7 +696,7 @@ export default function App() {
 
   const handleImportKmzTrees = async (
     importedTrees: RowTreeInspection[],
-    fileMeta?: { fileName: string; fileSizeBytes?: number }
+    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => {
     try {
       const preparedTrees = importedTrees.map((t) => ({
@@ -695,6 +719,19 @@ export default function App() {
         console.error('Error batch saving KMZ trees to Cloud Firestore:', err);
       }
 
+      const detectedPhotosCount =
+        fileMeta?.photosCount ??
+        preparedTrees.reduce(
+          (sum, t) =>
+            sum +
+            (Array.isArray(t.evidenSebelumList) && t.evidenSebelumList.length > 0
+              ? t.evidenSebelumList.length
+              : t.evidenSebelum
+                ? 1
+                : 0),
+          0
+        );
+
       const uniqueFeeders = Array.from(new Set(preparedTrees.map((t) => t.penyulang).filter(Boolean)));
       await recordKmzUploadHistory({
         id: `UPL-${Date.now()}`,
@@ -704,6 +741,7 @@ export default function App() {
         importMode: 'pohon',
         pointsCount: preparedTrees.length,
         spansCount: 0,
+        photosCount: detectedPhotosCount,
         feederSummary: uniqueFeeders.slice(0, 4).join(', ') + (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
         uploadedByUserId: currentUser?.userId || '9925045ZY',
         uploadedByName: currentUser?.name || 'Administrator',
