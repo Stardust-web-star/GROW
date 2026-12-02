@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from './types';
 import { INITIAL_POLES, INITIAL_SPANS, INITIAL_SPKS } from './data/initialPoles';
+import { applyPendingTreeCriticality } from './utils/treeProximity';
 import { Navbar } from './components/Navbar';
 import { MapViewer } from './components/MapViewer';
 import { RowTreeInspectionManager } from './components/RowTreeInspectionManager';
@@ -855,19 +856,46 @@ export default function App() {
   };
 
   const handleUpdateSpan = async (updatedSpan: CableSpan) => {
+    const { autoCriticalByTree, ...cleanInput } = updatedSpan;
+    const sanitizedSpan: CableSpan = autoCriticalByTree
+      ? {
+          ...cleanInput,
+          cableCondition:
+            cleanInput.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)'
+              ? autoCriticalByTree.originalCableCondition || 'Baik'
+              : cleanInput.cableCondition,
+          treeDistanceMeters:
+            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+              ? autoCriticalByTree.originalTreeDistanceMeters
+              : cleanInput.treeDistanceMeters,
+          clearanceMeters:
+            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+              ? autoCriticalByTree.originalClearanceMeters ?? cleanInput.clearanceMeters
+              : cleanInput.clearanceMeters,
+          hasViolation:
+            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+              ? Boolean(autoCriticalByTree.originalHasViolation)
+              : cleanInput.hasViolation,
+          violationType:
+            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+              ? autoCriticalByTree.originalViolationType
+              : cleanInput.violationType
+        }
+      : cleanInput;
+
     // 1. Synchronize in-memory refs immediately
-    baseSpansRef.current = baseSpansRef.current.map(s => s.id === updatedSpan.id ? updatedSpan : s);
-    const existsInCloud = cloudSpansRef.current.some(s => s.id === updatedSpan.id);
+    baseSpansRef.current = baseSpansRef.current.map(s => s.id === sanitizedSpan.id ? sanitizedSpan : s);
+    const existsInCloud = cloudSpansRef.current.some(s => s.id === sanitizedSpan.id);
     cloudSpansRef.current = existsInCloud
-      ? cloudSpansRef.current.map(s => s.id === updatedSpan.id ? updatedSpan : s)
-      : [updatedSpan, ...cloudSpansRef.current];
+      ? cloudSpansRef.current.map(s => s.id === sanitizedSpan.id ? sanitizedSpan : s)
+      : [sanitizedSpan, ...cloudSpansRef.current];
 
     // 2. Optimistic state update
     setSpans(mergeSpansWithCloud(baseSpansRef.current, cloudSpansRef.current, deletedSpanIdsRef.current));
 
     // 3. Persist to Cloud Firestore
     try {
-      await saveSpanToCloud(updatedSpan);
+      await saveSpanToCloud(sanitizedSpan);
     } catch (err) {
       console.error('Error updating span in Cloud Firestore:', err);
     }
@@ -1023,23 +1051,37 @@ export default function App() {
   };
 
   const handleUpdatePole = async (updatedPole: PoleData) => {
+    const { autoCriticalByTree, ...cleanInput } = updatedPole;
+    const sanitizedPole: PoleData =
+      autoCriticalByTree && cleanInput.clearanceStatus === 'Bahaya Kritis (Dekat Pohon Belum Eksekusi)'
+        ? {
+            ...cleanInput,
+            clearanceDistanceMeters:
+              autoCriticalByTree.originalClearanceDistanceMeters ?? cleanInput.clearanceDistanceMeters,
+            clearanceStatus:
+              autoCriticalByTree.originalClearanceStatus ?? 'Aman (≥3.0m)',
+            clearanceObject:
+              autoCriticalByTree.originalClearanceObject ?? 'Bebas'
+          }
+        : cleanInput;
+
     // 1. Sync refs & optimistic state update
-    syncPoleInRefs(updatedPole);
+    syncPoleInRefs(sanitizedPole);
     setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
 
     // 2. Persist to Cloud Firestore
     try {
-      await savePoleToCloud(updatedPole);
+      await savePoleToCloud(sanitizedPole);
     } catch (err) {
       console.error('Error updating pole in Cloud Firestore:', err);
     }
 
     // 3. Notify local backend
     try {
-      await fetch(`/api/poles/${encodeURIComponent(updatedPole.id)}`, {
+      await fetch(`/api/poles/${encodeURIComponent(sanitizedPole.id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedPole)
+        body: JSON.stringify(sanitizedPole)
       });
     } catch (err) {}
   };
@@ -1241,8 +1283,13 @@ export default function App() {
     handleSelectTab('map');
   };
 
-  const rowViolations = poles.filter(p => p.clearanceDistanceMeters < 3.0).length;
-  const criticalPoles = poles.filter(p => p.clearanceDistanceMeters < 1.5 || p.physicalCondition === 'Korosi Kritis').length;
+  const { effectivePoles, effectiveSpans } = useMemo(
+    () => applyPendingTreeCriticality(poles, spans, rowTrees),
+    [poles, spans, rowTrees]
+  );
+
+  const rowViolations = effectivePoles.filter(p => p.clearanceDistanceMeters < 3.0).length;
+  const criticalPoles = effectivePoles.filter(p => p.clearanceDistanceMeters < 1.5 || p.physicalCondition === 'Korosi Kritis').length;
 
   // If not logged in, render the dedicated PLN GROW Login Screen
   if (!currentUser) {
@@ -1270,8 +1317,8 @@ export default function App() {
       <Navbar
         activeTab={activeTab}
         setActiveTab={handleSelectTab}
-        totalPoles={poles.length}
-        totalSpans={spans.length}
+        totalPoles={effectivePoles.length}
+        totalSpans={effectiveSpans.length}
         rowViolations={rowViolations}
         criticalPoles={criticalPoles}
         canAccessRowTreeMenu={canAccessRowTreeMenu}
@@ -1298,8 +1345,8 @@ export default function App() {
           }`}
         >
           <MapViewer
-            poles={poles}
-            spans={spans}
+            poles={effectivePoles}
+            spans={effectiveSpans}
             rowTrees={rowTrees}
             isActive={activeTab === 'map'}
             currentUser={currentUser}
@@ -1383,8 +1430,8 @@ export default function App() {
             }`}
           >
             <CableClearanceManager
-              poles={poles}
-              spans={spans}
+              poles={effectivePoles}
+              spans={effectiveSpans}
               onOpenMapAtPole={(pole) => handleSelectTab('map')}
               onCreateSpkForPole={(pole) => {
                 handleCreateSpk({
@@ -1419,7 +1466,7 @@ export default function App() {
             }`}
           >
             <AiPredictiveDashboard
-              poles={poles}
+              poles={effectivePoles}
               onAutoGenerateSpks={handleAutoGenerateSpksFromAi}
             />
           </div>
@@ -1437,7 +1484,7 @@ export default function App() {
           >
             <SpkManager
               spks={spks}
-              poles={poles}
+              poles={effectivePoles}
               onCreateSpk={handleCreateSpk}
               onDeleteSpk={handleDeleteSpk}
               onOpenWhatsAppReport={(spk) => handleOpenWhatsAppReport('spk', spk?.id, spk?.poleId)}
@@ -1604,7 +1651,7 @@ export default function App() {
       <FeederManagerDrawer
         isOpen={showFeederDrawer}
         onClose={() => setShowFeederDrawer(false)}
-        poles={poles}
+        poles={effectivePoles}
         feederColors={feederColors}
         feederVisibility={feederVisibility}
         onUpdateFeederColor={handleUpdateFeederColor}
@@ -1638,8 +1685,8 @@ export default function App() {
       <WhatsAppReportModal
         isOpen={showWhatsAppModal}
         onClose={() => setShowWhatsAppModal(false)}
-        poles={poles}
-        spans={spans}
+        poles={effectivePoles}
+        spans={effectiveSpans}
         spks={spks}
         rowTrees={rowTrees}
         initialCategory={whatsAppCategory}

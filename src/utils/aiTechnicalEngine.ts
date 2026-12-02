@@ -15,7 +15,11 @@ export function generateLocalAiAnalysis(
   const ensCalculation = calculatePlnEnsAnalysis(poles, customOutageHours, customTariff);
 
   const criticalPoles = poles.filter(
-    p => p.physicalCondition === 'Korosi Kritis' || p.physicalCondition === 'Miring / Retak'
+    p =>
+      p.physicalCondition === 'Korosi Kritis' ||
+      p.physicalCondition === 'Miring / Retak' ||
+      p.clearanceDistanceMeters < 1.5 ||
+      Boolean(p.autoCriticalByTree)
   );
   const rowViolations = poles.filter(p => {
     const minRow = p.type === 'TR' ? 1.0 : p.type === 'TT' ? 5.0 : 3.0;

@@ -1124,21 +1124,28 @@ export const MapViewer: React.FC<MapViewerProps> = ({
         if (!isFromVisible || !isToVisible) return;
 
         if (selectedFeeder !== 'ALL' && (fromPole.feeder !== selectedFeeder && toPole.feeder !== selectedFeeder)) return;
-        if (showRowOnly && fromPole.clearanceDistanceMeters >= 3.0 && toPole.clearanceDistanceMeters >= 3.0 && span.clearanceMeters >= 3.0) return;
+        const fromBaseClearance = fromPole.autoCriticalByTree
+          ? (fromPole.autoCriticalByTree.originalClearanceDistanceMeters ?? 99)
+          : fromPole.clearanceDistanceMeters;
+        const toBaseClearance = toPole.autoCriticalByTree
+          ? (toPole.autoCriticalByTree.originalClearanceDistanceMeters ?? 99)
+          : toPole.clearanceDistanceMeters;
+
+        if (showRowOnly && fromBaseClearance >= 3.0 && toBaseClearance >= 3.0 && span.clearanceMeters >= 3.0 && !span.autoCriticalByTree) return;
 
         const effectiveFeeder = span.feeder || fromPole.feeder || toPole.feeder || '';
         const treeDist = span.treeDistanceMeters !== undefined ? span.treeDistanceMeters : 99;
         const bldgDist = span.buildingDistanceMeters !== undefined ? span.buildingDistanceMeters : 99;
         const spanClear = span.clearanceMeters !== undefined ? span.clearanceMeters : 99;
-        const minClearance = Math.min(fromPole.clearanceDistanceMeters, toPole.clearanceDistanceMeters, spanClear, treeDist, bldgDist);
+        const minClearance = Math.min(fromBaseClearance, toBaseClearance, spanClear, treeDist, bldgDist);
 
         const cableCond = (span.cableCondition || 'Baik').toLowerCase();
-        const isCableCrit = cableCond.includes('terkelupas') || cableCond.includes('rusak') || cableCond.includes('putus') || cableCond.includes('rentan') || cableCond.includes('korosi');
+        const isCableCrit = cableCond.includes('terkelupas') || cableCond.includes('rusak') || cableCond.includes('putus') || cableCond.includes('rentan') || cableCond.includes('korosi') || cableCond.includes('kritis') || Boolean(span.autoCriticalByTree);
         const isCableWarn = cableCond.includes('kendor') || cableCond.includes('andongan');
         const isDistCrit = minClearance < 1.5 || treeDist < 1.5 || bldgDist < 1.5;
         const isDistViolation = minClearance < 3.0 || treeDist < 3.0 || bldgDist < 3.0 || span.hasViolation;
         const isCableCritical = isCableCrit || isDistCrit;
-        const isCableViolation = isCableWarn || isDistViolation;
+        const isCableViolation = isCableWarn || isDistViolation || isCableCritical;
 
         let lineColor = '#10B981';
         let lineModeDesc = '';
@@ -1205,8 +1212,11 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             `</div>` +
             `<div style="display:flex; align-items:center; justify-content:space-between; font-size:11px; font-weight:800; color:#d97706; background:#fef3c7; border:1px solid #fcd34d; padding:3px 8px; border-radius:6px; overflow:hidden;">` +
               `<span style="white-space:nowrap; flex-shrink:0;">👉 Klik kabel untuk opsi edit / hapus</span>` +
-              `<span style="color:#78350f; font-weight:700; white-space:nowrap; flex-shrink:0;">Fisik: ${span.cableCondition || 'Baik'}</span>` +
+              `<span style="color:#78350f; font-weight:700; white-space:nowrap; flex-shrink:0; max-width:210px; overflow:hidden; text-overflow:ellipsis;">Fisik: ${span.cableCondition || 'Baik'}</span>` +
             `</div>` +
+            (span.autoCriticalByTree
+              ? `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:3px 8px; border-radius:6px;">🚨 Kritis Otomatis: Dekat pohon "${span.autoCriticalByTree.treeName}" (±${span.autoCriticalByTree.distanceMeters}m · Belum Eksekusi)</div>`
+              : '') +
           `</div>`,
           { sticky: true, direction: 'top', opacity: 1.0, className: 'custom-map-tooltip' }
         );
@@ -1245,6 +1255,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
               <div style="font-size:10.5px; font-weight:900; margin-top:1px;">
                 ${isCableCritical ? '🔴 Bahaya Kritis (<1.5m)' : isCableViolation ? '🟡 Pelanggaran ROW (<3.0m)' : '✅ Sesuai Standar ROW (≥3.0m)'}
               </div>
+              ${span.autoCriticalByTree ? `<div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#b91c1c;">🌳 Dekat pohon belum eksekusi: <b>${span.autoCriticalByTree.treeName}</b> (±${span.autoCriticalByTree.distanceMeters}m)</div>` : ''}
             </div>
 
             <!-- Foto Kondisi Kabel Section -->
@@ -1581,6 +1592,9 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             `<span style="white-space:nowrap; flex-shrink:0;">Jarak ROW: <b style="color:#090d16; font-size:12px;">${pole.clearanceDistanceMeters}m</b></span>` +
             `<span style="color:#64748b; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px; text-align:right;" title="${pole.clearanceObject}">Objek: <b style="color:#1e293b;">${pole.clearanceObject}</b></span>` +
           `</div>` +
+          (pole.autoCriticalByTree
+            ? `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:3px 8px; border-radius:6px;">🚨 Kritis Otomatis: Dekat pohon "${pole.autoCriticalByTree.treeName}" (±${pole.autoCriticalByTree.distanceMeters}m · Belum Eksekusi)</div>`
+            : '') +
         `</div>`,
         { sticky: true, direction: 'top', opacity: 1.0, className: 'custom-map-tooltip' }
       );
@@ -1657,9 +1671,12 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             </div>
           </div>
 
-          <div style="background:${pole.clearanceDistanceMeters < 1.5 ? '#fee2e2' : pole.clearanceDistanceMeters < 3.0 ? '#fef3c7' : '#f0fdf4'}; color:${pole.clearanceDistanceMeters < 1.5 ? '#991b1b' : pole.clearanceDistanceMeters < 3.0 ? '#78350f' : '#166534'}; border:1px solid ${pole.clearanceDistanceMeters < 1.5 ? '#fca5a5' : pole.clearanceDistanceMeters < 3.0 ? '#fde68a' : '#bbf7d0'}; border-radius:6px; padding:3px 7px; font-size:10.5px; font-weight:800; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center;">
-            <span>${pole.clearanceStatus}</span>
-            <span style="font-size:9.5px; font-weight:600; opacity:0.85;">Insp: ${pole.lastInspectionDate}</span>
+          <div style="background:${pole.clearanceDistanceMeters < 1.5 ? '#fee2e2' : pole.clearanceDistanceMeters < 3.0 ? '#fef3c7' : '#f0fdf4'}; color:${pole.clearanceDistanceMeters < 1.5 ? '#991b1b' : pole.clearanceDistanceMeters < 3.0 ? '#78350f' : '#166534'}; border:1px solid ${pole.clearanceDistanceMeters < 1.5 ? '#fca5a5' : pole.clearanceDistanceMeters < 3.0 ? '#fde68a' : '#bbf7d0'}; border-radius:6px; padding:3px 7px; font-size:10.5px; font-weight:800; margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <span>${pole.clearanceStatus}</span>
+              <span style="font-size:9.5px; font-weight:600; opacity:0.85; flex-shrink:0;">Insp: ${pole.lastInspectionDate}</span>
+            </div>
+            ${pole.autoCriticalByTree ? `<div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#b91c1c;">🌳 Dekat pohon belum eksekusi: <b>${pole.autoCriticalByTree.treeName}</b> (±${pole.autoCriticalByTree.distanceMeters}m)</div>` : ''}
           </div>
 
           ${connectedCablesHtml}

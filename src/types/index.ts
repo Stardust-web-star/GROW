@@ -17,6 +17,21 @@ export interface InspectionRecord {
   photoUrl?: string;
 }
 
+export interface AutoCriticalByTreeInfo {
+  treeId: string;
+  treeName: string;
+  distanceMeters: number;
+  eksekutor?: string;
+  originalClearanceDistanceMeters?: number;
+  originalClearanceStatus?: ClearanceStatus;
+  originalClearanceObject?: string;
+  originalTreeDistanceMeters?: number;
+  originalClearanceMeters?: number;
+  originalHasViolation?: boolean;
+  originalViolationType?: string;
+  originalCableCondition?: string;
+}
+
 export interface PoleData {
   id: string;                  // Unique Pole ID, e.g. BGL-PSS-001
   code: string;                // PLN Code e.g. PSS-TM-012
@@ -41,6 +56,7 @@ export interface PoleData {
   kmlSource?: string;          // Name of uploaded KMZ file if loaded from file
   updatedAt?: string;
   updatedBy?: string;
+  autoCriticalByTree?: AutoCriticalByTreeInfo;
 }
 
 export interface CableSpan {
@@ -61,6 +77,7 @@ export interface CableSpan {
   photos?: string[];           // Galeri foto kabel
   updatedAt?: string;
   updatedBy?: string;
+  autoCriticalByTree?: AutoCriticalByTreeInfo;
 }
 
 export interface MaintenanceWorkOrder {

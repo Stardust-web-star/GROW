@@ -40,7 +40,12 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const datasetSignature = useMemo(() => {
     const rowCount = poles.filter(p => p.clearanceDistanceMeters < 3.0).length;
-    const critCount = poles.filter(p => p.physicalCondition !== 'Baik').length;
+    const critCount = poles.filter(
+      p =>
+        p.physicalCondition !== 'Baik' ||
+        p.clearanceDistanceMeters < 1.5 ||
+        Boolean(p.autoCriticalByTree)
+    ).length;
     return `${poles.length}:${rowCount}:${critCount}`;
   }, [poles]);
 

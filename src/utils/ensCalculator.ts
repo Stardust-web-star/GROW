@@ -104,7 +104,13 @@ export function calculatePlnEnsAnalysis(
   feederNames.forEach(feederName => {
     const feederPoles = feederGroups[feederName];
     const rowViolations = feederPoles.filter(p => p.clearanceDistanceMeters < (p.type === 'TR' ? 1.0 : 3.0)).length;
-    const criticalPoles = feederPoles.filter(p => p.physicalCondition === 'Korosi Kritis' || p.physicalCondition === 'Miring / Retak').length;
+    const criticalPoles = feederPoles.filter(
+      p =>
+        p.physicalCondition === 'Korosi Kritis' ||
+        p.physicalCondition === 'Miring / Retak' ||
+        p.clearanceDistanceMeters < 1.5 ||
+        Boolean(p.autoCriticalByTree)
+    ).length;
 
     // Tentukan beban arus (A) penyulang
     const baseCurrent = DEFAULT_FEEDER_CURRENTS[feederName] || 110;

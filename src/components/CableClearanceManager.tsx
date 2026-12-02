@@ -58,7 +58,17 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
     }).length;
   }, [poles]);
 
-  const cableViolationsCount = useMemo(() => spans.filter(s => s.hasViolation || (s.clearanceMeters ?? 99) < 3.0 || (s.treeDistanceMeters ?? 99) < 3.0).length, [spans]);
+  const cableViolationsCount = useMemo(
+    () =>
+      spans.filter(
+        s =>
+          s.hasViolation ||
+          (s.clearanceMeters ?? 99) < 3.0 ||
+          (s.treeDistanceMeters ?? 99) < 3.0 ||
+          Boolean(s.autoCriticalByTree)
+      ).length,
+    [spans]
+  );
 
   const filteredPoles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -71,7 +81,7 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
 
       const isViol = checkIsRowViolation(pole.clearanceDistanceMeters, pole.type);
       const minReq = getMinRowRequirement(pole.type);
-      const isCrit = pole.clearanceDistanceMeters < (minReq / 2);
+      const isCrit = pole.clearanceDistanceMeters < (minReq / 2) || Boolean(pole.autoCriticalByTree);
 
       let matchesSeverity = true;
       if (filterSeverity === 'CRITICAL') matchesSeverity = isCrit;
@@ -103,8 +113,9 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
       const minClear = span.treeDistanceMeters !== undefined
         ? Math.min(span.treeDistanceMeters, span.buildingDistanceMeters ?? 99, span.clearanceMeters ?? 99)
         : span.clearanceMeters ?? 3.5;
-      const isViol = span.hasViolation || minClear < 3.0;
-      const isCrit = minClear < 1.5;
+      const condLower = (span.cableCondition || '').toLowerCase();
+      const isCrit = minClear < 1.5 || condLower.includes('kritis') || condLower.includes('korosi') || condLower.includes('rusak') || condLower.includes('putus') || Boolean(span.autoCriticalByTree);
+      const isViol = span.hasViolation || minClear < 3.0 || isCrit;
 
       let matchesSeverity = true;
       if (filterSeverity === 'CRITICAL') matchesSeverity = isCrit;
@@ -729,6 +740,11 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                               {isViolation ? <AlertTriangle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                               <span>{pole.clearanceStatus}</span>
                             </span>
+                            {pole.autoCriticalByTree && (
+                              <div className="mt-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                🌳 Kritis otomatis (±{pole.autoCriticalByTree.distanceMeters}m dari pohon belum eksekusi)
+                              </div>
+                            )}
                           </td>
 
                           <td className="p-4 text-center">
@@ -789,8 +805,9 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                   const treeDist = span.treeDistanceMeters ?? span.clearanceMeters ?? 3.5;
                   const bldgDist = span.buildingDistanceMeters ?? 4.0;
                   const minClear = Math.min(treeDist, bldgDist);
-                  const isViol = span.hasViolation || minClear < 3.0;
-                  const isCrit = minClear < 1.5;
+                  const condLower = (span.cableCondition || '').toLowerCase();
+                  const isCrit = minClear < 1.5 || condLower.includes('kritis') || condLower.includes('korosi') || condLower.includes('rusak') || Boolean(span.autoCriticalByTree);
+                  const isViol = span.hasViolation || minClear < 3.0 || isCrit;
 
                   return (
                     <div key={span.id} className="p-3.5 space-y-3 bg-white dark:bg-slate-900/90 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors">
@@ -919,8 +936,9 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                       const treeDist = span.treeDistanceMeters ?? span.clearanceMeters ?? 3.5;
                       const bldgDist = span.buildingDistanceMeters ?? 4.0;
                       const minClear = Math.min(treeDist, bldgDist);
-                      const isViol = span.hasViolation || minClear < 3.0;
-                      const isCrit = minClear < 1.5;
+                      const condLower = (span.cableCondition || '').toLowerCase();
+                      const isCrit = minClear < 1.5 || condLower.includes('kritis') || condLower.includes('korosi') || condLower.includes('rusak') || Boolean(span.autoCriticalByTree);
+                      const isViol = span.hasViolation || minClear < 3.0 || isCrit;
 
                       return (
                         <tr key={span.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
@@ -987,6 +1005,11 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                               {isViol ? <AlertTriangle className="w-3 h-3 text-rose-600 dark:text-rose-400" /> : <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
                               <span>{isCrit ? 'Kritis (<1.5m)' : isViol ? 'ROW <3.0m' : 'Aman (≥3.0m)'}</span>
                             </span>
+                            {span.autoCriticalByTree && (
+                              <div className="mt-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                🌳 Pohon: {span.autoCriticalByTree.treeName} (±{span.autoCriticalByTree.distanceMeters}m)
+                              </div>
+                            )}
                           </td>
 
                           <td className="p-4 text-center">

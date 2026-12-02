@@ -27,8 +27,17 @@ export const EditCableModal: React.FC<EditCableModalProps> = ({
   const [feeder, setFeeder] = useState(defaultFeeder);
   const [conductorType, setConductorType] = useState(span.conductorType || 'Kabel AACS 150 mm²');
   const [lengthMeters, setLengthMeters] = useState(span.lengthMeters || 40);
-  const [cableCondition, setCableCondition] = useState(span.cableCondition || 'Baik');
-  const [treeDistance, setTreeDistance] = useState(span.treeDistanceMeters ?? span.clearanceMeters ?? 3.5);
+  const [cableCondition, setCableCondition] = useState(
+    span.autoCriticalByTree?.originalCableCondition ||
+      (span.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)' ? 'Baik' : span.cableCondition) ||
+      'Baik'
+  );
+  const [treeDistance, setTreeDistance] = useState(
+    span.autoCriticalByTree?.originalTreeDistanceMeters ??
+      span.treeDistanceMeters ??
+      span.clearanceMeters ??
+      3.5
+  );
   const [buildingDistance, setBuildingDistance] = useState(span.buildingDistanceMeters ?? 4.0);
   const [notes, setNotes] = useState(span.notes || '');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
@@ -142,6 +151,18 @@ export const EditCableModal: React.FC<EditCableModalProps> = ({
             Spat: {lengthMeters}m
           </div>
         </div>
+
+        {span.autoCriticalByTree && (
+          <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200 text-[11px] flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">Status Kritis Otomatis (Pohon Belum Eksekusi)</div>
+              <div className="opacity-90 mt-0.5">
+                Bentangan kabel ini berjarak ±<b>{span.autoCriticalByTree.distanceMeters}m</b> dari titik pohon <b>{span.autoCriticalByTree.treeName}</b> yang berstatus Belum Eksekusi. Status akan otomatis normal setelah pohon dieksekusi di Form Peta Pohon.
+              </div>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           
