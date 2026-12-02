@@ -1,7 +1,30 @@
-import React, { useState, useMemo } from 'react';
-import { X, Send, Copy, Check, MessageSquare, FileText, AlertTriangle, BarChart3, MapPin, Phone, Users, ShieldAlert, Sparkles, ExternalLink } from 'lucide-react';
-import { PoleData, MaintenanceWorkOrder } from '../types';
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  X,
+  Copy,
+  Check,
+  MessageSquare,
+  FileText,
+  AlertTriangle,
+  BarChart3,
+  MapPin,
+  Phone,
+  Users,
+  Cable,
+  TreePine,
+  ClipboardList,
+  Calendar
+} from 'lucide-react';
+import { PoleData, CableSpan, MaintenanceWorkOrder, RowTreeInspection } from '../types';
 import { calculatePlnEnsAnalysis } from '../utils/ensCalculator';
+import {
+  buildRowDailyRecapSummary,
+  formatDateKeyIndonesian,
+  formatDateKeyShort,
+  generateRowDailyWhatsAppMessage,
+  getTodayDateKey,
+  getYesterdayDateKey
+} from '../utils/rowRecapUtils';
 
 // Authentic WhatsApp SVG Icon
 export const WhatsAppIcon: React.FC<{ className?: string; size?: number }> = ({ className = "w-5 h-5", size }) => (
@@ -17,26 +40,34 @@ export const WhatsAppIcon: React.FC<{ className?: string; size?: number }> = ({ 
   </svg>
 );
 
-export type ReportCategory = 'spk' | 'daily' | 'pole' | 'executive';
+export type ReportCategory = 'spk' | 'daily' | 'rowDaily' | 'pole' | 'cable' | 'tree' | 'executive';
 
 interface WhatsAppReportModalProps {
   isOpen: boolean;
   onClose: () => void;
   poles: PoleData[];
+  spans?: CableSpan[];
   spks: MaintenanceWorkOrder[];
+  rowTrees?: RowTreeInspection[];
   initialCategory?: ReportCategory;
   initialSpkId?: string;
   initialPoleId?: string;
+  initialTreeId?: string;
+  initialRowDailyDate?: string;
 }
 
 export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
   isOpen,
   onClose,
   poles,
+  spans = [],
   spks,
+  rowTrees = [],
   initialCategory = 'spk',
   initialSpkId,
-  initialPoleId
+  initialPoleId,
+  initialTreeId,
+  initialRowDailyDate
 }) => {
   const [category, setCategory] = useState<ReportCategory>(initialCategory);
   const [selectedSpkId, setSelectedSpkId] = useState<string>(() => {
@@ -45,11 +76,44 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
   const [selectedPoleId, setSelectedPoleId] = useState<string>(() => {
     return initialPoleId || poles.find(p => p.clearanceDistanceMeters < 3.0)?.id || poles[0]?.id || '';
   });
+  const [selectedSpanId, setSelectedSpanId] = useState<string>(() => {
+    return (
+      spans.find(s => s.hasViolation || (s.cableCondition && s.cableCondition !== 'Baik'))?.id ||
+      spans[0]?.id ||
+      ''
+    );
+  });
+  const [selectedTreeId, setSelectedTreeId] = useState<string>(() => {
+    return (
+      initialTreeId ||
+      rowTrees.find(t => t.keteranganEksekusi === 'Belum Eksekusi')?.id ||
+      rowTrees[0]?.id ||
+      ''
+    );
+  });
+  const [selectedRowDailyDate, setSelectedRowDailyDate] = useState<string>(() => {
+    return initialRowDailyDate || getTodayDateKey();
+  });
+  const [rowDailyExecutor, setRowDailyExecutor] = useState<string>('ALL');
+  const [rowDailyFeeder, setRowDailyFeeder] = useState<string>('ALL');
+
   const [recipientType, setRecipientType] = useState<'free' | 'number'>('free');
   const [targetPhone, setTargetPhone] = useState<string>('');
   const [customNote, setCustomNote] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
   const [poleSearchQuery, setPoleSearchQuery] = useState<string>('');
+  const [cableSearchQuery, setCableSearchQuery] = useState<string>('');
+  const [treeSearchQuery, setTreeSearchQuery] = useState<string>('');
+
+  // Sync initial props when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    setCategory(initialCategory);
+    if (initialSpkId) setSelectedSpkId(initialSpkId);
+    if (initialPoleId) setSelectedPoleId(initialPoleId);
+    if (initialTreeId) setSelectedTreeId(initialTreeId);
+    if (initialRowDailyDate) setSelectedRowDailyDate(initialRowDailyDate);
+  }, [isOpen, initialCategory, initialSpkId, initialPoleId, initialTreeId, initialRowDailyDate]);
 
   // Signatory names from localStorage (same as SpkManager)
   const managerName = localStorage.getItem('pln_manager_name') || 'M. Ridwan Pelupessy';
@@ -65,7 +129,22 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
     { label: 'Team Leader Teknik ULP Baguala', phone: '6281355009988', isFree: false },
   ];
 
-  // Active Pole & SPK references
+  // Fast pole lookup map for resolving span endpoints
+  const poleByIdOrCode = useMemo(() => {
+    const map = new Map<string, PoleData>();
+    poles.forEach((p) => {
+      if (p.id) map.set(p.id.trim().toLowerCase(), p);
+      if (p.code) map.set(p.code.trim().toLowerCase(), p);
+    });
+    return map;
+  }, [poles]);
+
+  const resolvePole = (idOrCode?: string): PoleData | undefined => {
+    if (!idOrCode) return undefined;
+    return poleByIdOrCode.get(idOrCode.trim().toLowerCase());
+  };
+
+  // Active SPK, Pole, Span, and Tree references
   const currentSpk = useMemo(() => {
     return spks.find(s => s.id === selectedSpkId) || spks[0] || null;
   }, [spks, selectedSpkId]);
@@ -79,6 +158,30 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
     return poles.find(p => p.id === selectedPoleId) || poles[0] || null;
   }, [poles, selectedPoleId]);
 
+  const sortedSpans = useMemo(() => {
+    return [...spans].sort((a, b) => {
+      const aIssue = a.hasViolation || (a.cableCondition && a.cableCondition !== 'Baik') ? 1 : 0;
+      const bIssue = b.hasViolation || (b.cableCondition && b.cableCondition !== 'Baik') ? 1 : 0;
+      return bIssue - aIssue;
+    });
+  }, [spans]);
+
+  const currentSpan = useMemo(() => {
+    return sortedSpans.find(s => s.id === selectedSpanId) || sortedSpans[0] || null;
+  }, [sortedSpans, selectedSpanId]);
+
+  const sortedTrees = useMemo(() => {
+    return [...rowTrees].sort((a, b) => {
+      const aPending = a.keteranganEksekusi === 'Belum Eksekusi' ? 1 : 0;
+      const bPending = b.keteranganEksekusi === 'Belum Eksekusi' ? 1 : 0;
+      return bPending - aPending;
+    });
+  }, [rowTrees]);
+
+  const currentTree = useMemo(() => {
+    return sortedTrees.find(t => t.id === selectedTreeId) || sortedTrees[0] || null;
+  }, [sortedTrees, selectedTreeId]);
+
   // General metrics for daily & executive reports
   const ensMetrics = useMemo(() => {
     return calculatePlnEnsAnalysis(poles);
@@ -89,23 +192,87 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
   }, [poles]);
 
   const criticalPoles = useMemo(() => {
-    return poles.filter(p => 
-      p.clearanceDistanceMeters < 1.5 || 
-      p.physicalCondition === 'Korosi Kritis' || 
+    return poles.filter(p =>
+      p.clearanceDistanceMeters < 1.5 ||
+      p.physicalCondition === 'Korosi Kritis' ||
       p.physicalCondition === 'Miring / Retak'
     );
   }, [poles]);
+
+  const cableFindingsCount = useMemo(() => {
+    return spans.filter(s => s.hasViolation || (s.cableCondition && s.cableCondition !== 'Baik')).length;
+  }, [spans]);
+
+  const pendingTreesCount = useMemo(() => {
+    return rowTrees.filter(t => t.keteranganEksekusi === 'Belum Eksekusi').length;
+  }, [rowTrees]);
+
+  const rowDailyRecap = useMemo(() => {
+    return buildRowDailyRecapSummary(
+      rowTrees,
+      selectedRowDailyDate,
+      rowDailyExecutor,
+      rowDailyFeeder
+    );
+  }, [rowTrees, selectedRowDailyDate, rowDailyExecutor, rowDailyFeeder]);
+
+  const rowDailyFeederOptions = useMemo(() => {
+    const set = new Set<string>();
+    rowTrees.forEach((t) => {
+      if (t.penyulang) set.add(t.penyulang.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [rowTrees]);
+
+  const rowDailyExecutorOptions = useMemo(() => {
+    const set = new Set<string>(['Tim Putih', 'Tim Hitam']);
+    rowTrees.forEach((t) => {
+      if (t.eksekutor) set.add(t.eksekutor.trim());
+    });
+    return Array.from(set);
+  }, [rowTrees]);
 
   // Filtered poles for pole picker
   const filteredPolesList = useMemo(() => {
     if (!poleSearchQuery) return poles.slice(0, 30);
     const q = poleSearchQuery.toLowerCase();
-    return poles.filter(p => 
-      p.id.toLowerCase().includes(q) || 
+    return poles.filter(p =>
+      p.id.toLowerCase().includes(q) ||
       p.locationName.toLowerCase().includes(q) ||
       p.feeder.toLowerCase().includes(q)
     ).slice(0, 30);
   }, [poles, poleSearchQuery]);
+
+  // Filtered spans for cable picker
+  const filteredSpansList = useMemo(() => {
+    if (!cableSearchQuery) return sortedSpans.slice(0, 35);
+    const q = cableSearchQuery.toLowerCase();
+    return sortedSpans.filter(s => {
+      const fromP = resolvePole(s.fromPoleId);
+      const toP = resolvePole(s.toPoleId);
+      return (
+        s.id.toLowerCase().includes(q) ||
+        s.fromPoleId.toLowerCase().includes(q) ||
+        s.toPoleId.toLowerCase().includes(q) ||
+        (s.feeder || fromP?.feeder || toP?.feeder || '').toLowerCase().includes(q) ||
+        (s.cableCondition || '').toLowerCase().includes(q) ||
+        (s.violationType || '').toLowerCase().includes(q)
+      );
+    }).slice(0, 35);
+  }, [sortedSpans, cableSearchQuery, poleByIdOrCode]);
+
+  // Filtered trees for tree picker
+  const filteredTreesList = useMemo(() => {
+    if (!treeSearchQuery) return sortedTrees.slice(0, 35);
+    const q = treeSearchQuery.toLowerCase();
+    return sortedTrees.filter(t =>
+      t.pohon.toLowerCase().includes(q) ||
+      t.penyulang.toLowerCase().includes(q) ||
+      t.section.toLowerCase().includes(q) ||
+      (t.eksekutor || '').toLowerCase().includes(q) ||
+      (t.catatan || '').toLowerCase().includes(q)
+    ).slice(0, 35);
+  }, [sortedTrees, treeSearchQuery]);
 
   // Generate Message Text based on selected Category
   const generatedMessage = useMemo(() => {
@@ -124,7 +291,7 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
         return 'Pilih SPK terlebih dahulu untuk menghasilkan laporan WhatsApp.';
       }
       const pole = currentSpkPole;
-      const gmapsLink = pole 
+      const gmapsLink = pole
         ? `https://maps.google.com/?q=${pole.lat},${pole.lng}`
         : 'Koordinat pada peta GIS GROW';
 
@@ -166,6 +333,8 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
         `• Total Tiang Terdata: *${poles.length.toLocaleString('id-ID')} Titik*\n` +
         `• Pelanggaran ROW (< 3.0m): *${rowViolations.length} Titik* ⚠️\n` +
         `• Tiang Kondisi Kritis/Miring: *${criticalPoles.length} Titik* 🚨\n` +
+        `• Temuan Kabel / Anomali Span: *${cableFindingsCount} Segmen*\n` +
+        `• Temuan Pohon ROW Belum Rabas: *${pendingTreesCount} Titik*\n` +
         `• Total SPK Diterbitkan: *${spks.length} Berkas*\n` +
         `────────────────────────\n` +
         `💰 *ANALISIS POTENSI ENS (ENERGY NOT SERVED):*\n` +
@@ -213,6 +382,116 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
         `────────────────────────\n` +
         `_Dilaporkan oleh Petugas Lapangan melalui GIS GROW PLN ULP Baguala_`;
 
+    } else if (category === 'cable') {
+      if (!currentSpan) {
+        return 'Belum ada data bentangan kabel yang tersedia untuk dilaporkan.';
+      }
+      const fromPole = resolvePole(currentSpan.fromPoleId);
+      const toPole = resolvePole(currentSpan.toPoleId);
+      const feederName = currentSpan.feeder || fromPole?.feeder || toPole?.feeder || 'FEEDER ULP BAGUALA';
+      const cond = currentSpan.cableCondition || 'Baik';
+      const treeDist = currentSpan.treeDistanceMeters ?? currentSpan.clearanceMeters;
+      const bldgDist = currentSpan.buildingDistanceMeters ?? 5.0;
+
+      let gmapsLink = 'Koordinat pada peta GIS GROW';
+      let coordText = '-';
+      if (fromPole && toPole) {
+        const midLat = ((fromPole.lat + toPole.lat) / 2).toFixed(6);
+        const midLng = ((fromPole.lng + toPole.lng) / 2).toFixed(6);
+        coordText = `${midLat}, ${midLng}`;
+        gmapsLink = `https://maps.google.com/?q=${midLat},${midLng}`;
+      } else if (fromPole || toPole) {
+        const ref = (fromPole || toPole)!;
+        coordText = `${ref.lat.toFixed(6)}, ${ref.lng.toFixed(6)}`;
+        gmapsLink = `https://maps.google.com/?q=${ref.lat},${ref.lng}`;
+      }
+
+      const rekomendasi =
+        cond.includes('Kendor') || cond.includes('Andongan')
+          ? 'Lakukan penarikan / retensioning andongan kawat agar aman di atas jarak minimum ROW.'
+          : cond.includes('Terkelupas') || cond.includes('Sambungan') || cond.includes('Kritis')
+            ? 'SEGERA lakukan perbaikan / penggantian konduktor atau sambungan untuk mencegah gangguan hubung singkat.'
+            : currentSpan.hasViolation || currentSpan.clearanceMeters < 3.0
+              ? 'Segera jadwalkan perabasan pohon/objek penghalang di sekitar bentangan kabel (< 3.0m).'
+              : 'Kondisi bentangan kabel terpantau baik; lanjutkan pemantauan berkala.';
+
+      msg = `🔌 *LAPORAN TEMUAN ANOMALI KABEL / SPAN* 🔌\n` +
+        `*PT PLN (PERSERO) ULP BAGUALA*\n` +
+        `_Waktu Lapor: ${today} - ${timeNow} WIT_\n` +
+        `────────────────────────\n` +
+        `⚡ *IDENTITAS BENTANGAN KABEL:*\n` +
+        `• ID Span: *${currentSpan.id}*\n` +
+        `• Segmen Tiang: *${currentSpan.fromPoleId}* ↔ *${currentSpan.toPoleId}*\n` +
+        `• Penyulang: *${feederName}*\n` +
+        (fromPole?.locationName ? `• Lokasi: ${fromPole.locationName}\n` : '') +
+        `• Jenis Konduktor: ${currentSpan.conductorType} (±${currentSpan.lengthMeters}m)\n` +
+        `────────────────────────\n` +
+        `⚠️ *HASIL INSPEKSI KABEL & ROW:*\n` +
+        `• Kondisi Fisik Kabel: *${cond.toUpperCase()}*\n` +
+        `• Jarak Bebas ROW Terkini: *${currentSpan.clearanceMeters} Meter*\n` +
+        `• Jarak ke Pohon: ${treeDist}m | Jarak ke Bangunan: ${bldgDist}m\n` +
+        `• Status Pelanggaran: *${currentSpan.hasViolation ? (currentSpan.violationType || 'Pelanggaran ROW') : 'Aman / Terkendali'}*\n` +
+        (currentSpan.notes ? `• Catatan Teknis: ${currentSpan.notes}\n` : '') +
+        `• Koordinat Tengah Span: ${coordText}\n` +
+        `• 🗺️ *Link Google Maps:*\n${gmapsLink}\n` +
+        `────────────────────────\n` +
+        `🛠️ *REKOMENDASI TINDAKAN:*\n` +
+        `• ${rekomendasi}\n` +
+        (customNote ? `\n💬 *CATATAN PETUGAS:*\n"${customNote}"\n` : '') +
+        `────────────────────────\n` +
+        `_Dilaporkan oleh Petugas Lapangan melalui GIS GROW PLN ULP Baguala_`;
+
+    } else if (category === 'tree') {
+      if (!currentTree) {
+        return 'Belum ada data temuan pohon ROW. Tambahkan melalui Form Peta Pohon atau unggah file KMZ/KML.';
+      }
+      const beforeCount = Array.isArray(currentTree.evidenSebelumList) && currentTree.evidenSebelumList.length > 0
+        ? currentTree.evidenSebelumList.length
+        : currentTree.evidenSebelum
+          ? 1
+          : 0;
+      const afterCount = Array.isArray(currentTree.evidenSesudahList) && currentTree.evidenSesudahList.length > 0
+        ? currentTree.evidenSesudahList.length
+        : currentTree.evidenSesudah
+          ? 1
+          : 0;
+      const gmapsLink = `https://maps.google.com/?q=${currentTree.lat},${currentTree.lng}`;
+      const isDone = currentTree.keteranganEksekusi === 'Sudah Eksekusi';
+
+      msg = `🌳 *LAPORAN TEMUAN POHON ROW (PERABASAN)* 🌳\n` +
+        `*PT PLN (PERSERO) ULP BAGUALA*\n` +
+        `_Waktu Lapor: ${today} - ${timeNow} WIT_\n` +
+        `────────────────────────\n` +
+        `🌿 *IDENTITAS TEMUAN POHON:*\n` +
+        `• Jenis / Titik Pohon: *${currentTree.pohon}*\n` +
+        `• Penyulang: *${currentTree.penyulang}*\n` +
+        `• Section / Lokasi: *${currentTree.section}*\n` +
+        `• Waktu Pendataan: ${currentTree.waktu}\n` +
+        `────────────────────────\n` +
+        `📋 *STATUS EKSEKUSI & PETUGAS:*\n` +
+        `• Status Eksekusi: *${currentTree.keteranganEksekusi.toUpperCase()}* ${isDone ? '✅' : '⏳'}\n` +
+        `• Inspektor Lapangan: *${currentTree.inspektor}*\n` +
+        `• Tim Eksekutor: *${currentTree.eksekutor}*\n` +
+        `• Dokumentasi Eviden: Sebelum (${beforeCount} foto) | Sesudah (${afterCount} foto)\n` +
+        (currentTree.catatan ? `• Catatan Lapangan: ${currentTree.catatan}\n` : '') +
+        `• Koordinat GPS: ${Number(currentTree.lat).toFixed(6)}, ${Number(currentTree.lng).toFixed(6)}\n` +
+        `• 🗺️ *Link Google Maps:*\n${gmapsLink}\n` +
+        `────────────────────────\n` +
+        `🛠️ *TINDAK LANJUT:*\n` +
+        `• ${isDone ? 'Pekerjaan rabas pohon telah selesai dieksekusi & terdokumentasi di sistem GROW.' : 'Segera jadwalkan perabasan oleh tim eksekutor & unggah foto eviden sesudah rabas.'}\n` +
+        (customNote ? `\n💬 *CATATAN PETUGAS:*\n"${customNote}"\n` : '') +
+        `────────────────────────\n` +
+        `_Dilaporkan oleh Petugas ROW melalui GIS GROW PLN ULP Baguala_`;
+
+    } else if (category === 'rowDaily') {
+      msg = generateRowDailyWhatsAppMessage({
+        rowTrees,
+        selectedDate: selectedRowDailyDate,
+        eksekutorFilter: rowDailyExecutor,
+        feederFilter: rowDailyFeeder,
+        customNote
+      });
+
     } else if (category === 'executive') {
       const savedMwh = (ensMetrics.totalSavedEnsKwh / 1000).toFixed(2);
       msg = `📊 *LAPORAN EKSEKUTIF KEANDALAN JARINGAN & ENS* 📊\n` +
@@ -223,6 +502,7 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
         `• Skor Keandalan Sistem: *88.5% (Status Baik & Terkendali)*\n` +
         `• Populasi Tiang Aktif: *${poles.length.toLocaleString('id-ID')} Tiang*\n` +
         `• Titik Rawan Flashover ROW: *${rowViolations.length} Titik*\n` +
+        `• Temuan Kabel / Pohon ROW: *${cableFindingsCount} Kabel | ${rowTrees.length} Pohon*\n` +
         `• Efisiensi Penyelamatan ENS: *${savedMwh} MWh*\n` +
         `• Penyelamatan Pendapatan PLN: *Rp ${ensMetrics.totalSavedRevenueRp.toLocaleString('id-ID')}*\n` +
         `────────────────────────\n` +
@@ -236,7 +516,30 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
     }
 
     return msg;
-  }, [category, currentSpk, currentSpkPole, currentPole, poles, rowViolations, criticalPoles, ensMetrics, customNote, supervisorName, supervisorNip, managerName, managerNip]);
+  }, [
+    category,
+    currentSpk,
+    currentSpkPole,
+    currentPole,
+    currentSpan,
+    currentTree,
+    poles,
+    rowTrees,
+    selectedRowDailyDate,
+    rowDailyExecutor,
+    rowDailyFeeder,
+    rowViolations,
+    criticalPoles,
+    cableFindingsCount,
+    pendingTreesCount,
+    ensMetrics,
+    customNote,
+    supervisorName,
+    supervisorNip,
+    managerName,
+    managerNip,
+    poleByIdOrCode
+  ]);
 
   // Clean and format phone number for WhatsApp URL
   const cleanPhoneNumber = (phone: string) => {
@@ -256,7 +559,6 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
       const phone = cleanPhoneNumber(targetPhone);
       url = `https://api.whatsapp.com/send?phone=${phone}&text=${encodedText}`;
     } else {
-      // Free form (opens WhatsApp chat selector so user can pick any contact or group)
       url = `https://api.whatsapp.com/send?text=${encodedText}`;
     }
 
@@ -269,7 +571,6 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch (err) {
-      // Fallback
       const textArea = document.createElement('textarea');
       textArea.value = generatedMessage;
       document.body.appendChild(textArea);
@@ -325,12 +626,12 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
           {/* LEFT COLUMN: Configuration Controls (lg:col-span-7) */}
           <div className="lg:col-span-7 space-y-4">
             
-            {/* 1. Category Selector Buttons */}
+            {/* 1. Category Selector Buttons (6 categories in 2x3 / 3x2 grid) */}
             <div>
               <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
                 1. Pilih Kategori Laporan
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => setCategory('spk')}
@@ -396,6 +697,48 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setCategory('cable')}
+                  className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between h-20 ${
+                    category === 'cable'
+                      ? 'bg-emerald-500/10 border-emerald-500 text-emerald-800 dark:text-emerald-300 font-bold shadow-xs ring-2 ring-emerald-500/20'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80 hover:border-slate-400 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <Cable className="w-4 h-4 text-sky-500" />
+                    <span className="text-[10px] font-black bg-sky-500/20 text-sky-700 dark:text-sky-300 px-1.5 py-0.2 rounded-full">
+                      {spans.length}
+                    </span>
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold leading-tight">Temuan Kabel</div>
+                    <div className="text-[9px] text-slate-500 dark:text-slate-400 leading-tight">Span &amp; Jarak Aman</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCategory('tree')}
+                  className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between h-20 ${
+                    category === 'tree'
+                      ? 'bg-emerald-500/10 border-emerald-500 text-emerald-800 dark:text-emerald-300 font-bold shadow-xs ring-2 ring-emerald-500/20'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80 hover:border-slate-400 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <TreePine className="w-4 h-4 text-teal-500" />
+                    <span className="text-[10px] font-black bg-teal-500/20 text-teal-700 dark:text-teal-300 px-1.5 py-0.2 rounded-full">
+                      {rowTrees.length}
+                    </span>
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold leading-tight">Temuan Pohon</div>
+                    <div className="text-[9px] text-slate-500 dark:text-slate-400 leading-tight">Inspeksi Pohon ROW</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setCategory('executive')}
                   className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between h-20 ${
                     category === 'executive'
@@ -414,10 +757,35 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
                     <div className="text-[9px] text-slate-500 dark:text-slate-400 leading-tight">Pimpinan ULP</div>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCategory('rowDaily')}
+                  className={`col-span-2 sm:col-span-3 p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                    category === 'rowDaily'
+                      ? 'bg-emerald-500/10 border-emerald-500 text-emerald-800 dark:text-emerald-300 font-bold shadow-xs ring-2 ring-emerald-500/20'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80 hover:border-slate-400 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ClipboardList className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold leading-tight truncate">
+                        Rekap Harian Inspeksi ROW
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight truncate mt-0.5">
+                        Rekapan pelaksanaan pekerjaan harian rabas pohon per tanggal &amp; regu
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-md tabular-nums shrink-0 whitespace-nowrap">
+                    {rowDailyRecap.total} Pekerjaan
+                  </span>
+                </button>
               </div>
             </div>
 
-            {/* 2. Item Selector (Only when Category === 'spk' or 'pole') */}
+            {/* 2. Item Selector */}
             {category === 'spk' && (
               <div className="bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
@@ -511,6 +879,265 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
                     </span>
                   </div>
                 )}
+              </div>
+            )}
+
+            {category === 'cable' && (
+              <div className="bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Pilih Bentangan / Temuan Kabel:
+                  </label>
+                  <span className="text-[10px] text-slate-400">
+                    {spans.length} bentangan ({cableFindingsCount} temuan)
+                  </span>
+                </div>
+
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={cableSearchQuery}
+                    onChange={(e) => setCableSearchQuery(e.target.value)}
+                    placeholder="Cari ID span, ID tiang, kondisi kabel, atau feeder..."
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white pl-3 pr-8 py-2 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
+                  />
+                  {cableSearchQuery && (
+                    <button
+                      onClick={() => setCableSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white text-xs cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {filteredSpansList.length > 0 ? (
+                  <select
+                    value={currentSpan?.id || ''}
+                    onChange={(e) => setSelectedSpanId(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white p-2.5 rounded-xl text-xs font-semibold focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    {filteredSpansList.map(span => (
+                      <option key={span.id} value={span.id}>
+                        {span.id} | {span.fromPoleId} ↔ {span.toPoleId} | {span.cableCondition || 'Baik'} | ROW: {span.clearanceMeters}m
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center">
+                    Tidak ada bentangan kabel yang sesuai pencarian.
+                  </div>
+                )}
+
+                {currentSpan && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-2 pt-1 font-medium">
+                    <span className="bg-sky-500/10 text-sky-700 dark:text-sky-300 px-2 py-0.5 rounded-md font-bold">
+                      ⚡ {currentSpan.feeder || resolvePole(currentSpan.fromPoleId)?.feeder || 'Feeder ULP'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-md font-bold ${
+                      currentSpan.clearanceMeters < 1.5
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : currentSpan.clearanceMeters < 3.0 || currentSpan.hasViolation
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    }`}>
+                      ROW: {currentSpan.clearanceMeters}m
+                    </span>
+                    <span className="bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-md font-bold">
+                      Kondisi: {currentSpan.cableCondition || 'Baik'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {category === 'tree' && (
+              <div className="bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Pilih Data Temuan Pohon ROW:
+                  </label>
+                  <span className="text-[10px] text-slate-400">
+                    {rowTrees.length} titik ({pendingTreesCount} belum eksekusi)
+                  </span>
+                </div>
+
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={treeSearchQuery}
+                    onChange={(e) => setTreeSearchQuery(e.target.value)}
+                    placeholder="Cari jenis pohon, penyulang, section, atau eksekutor..."
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white pl-3 pr-8 py-2 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
+                  />
+                  {treeSearchQuery && (
+                    <button
+                      onClick={() => setTreeSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white text-xs cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {filteredTreesList.length > 0 ? (
+                  <select
+                    value={currentTree?.id || ''}
+                    onChange={(e) => setSelectedTreeId(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white p-2.5 rounded-xl text-xs font-semibold focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    {filteredTreesList.map(tree => (
+                      <option key={tree.id} value={tree.id}>
+                        {tree.pohon} | {tree.penyulang} | {tree.section} ({tree.keteranganEksekusi})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center">
+                    Belum ada data temuan pohon yang cocok.
+                  </div>
+                )}
+
+                {currentTree && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-2 pt-1 font-medium">
+                    <span className="bg-teal-500/10 text-teal-700 dark:text-teal-300 px-2 py-0.5 rounded-md font-bold">
+                      ⚡ {currentTree.penyulang}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-md font-bold ${
+                      currentTree.keteranganEksekusi === 'Sudah Eksekusi'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    }`}>
+                      {currentTree.keteranganEksekusi}
+                    </span>
+                    <span className="bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-md font-bold">
+                      👷 {currentTree.eksekutor}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {category === 'rowDaily' && (
+              <div className="bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Filter Tanggal &amp; Tim Rekap ROW:</span>
+                  </label>
+                  <span className="text-[10px] text-slate-400 tabular-nums">
+                    {formatDateKeyIndonesian(selectedRowDailyDate, false)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={selectedRowDailyDate === 'ALL' ? '' : selectedRowDailyDate}
+                    onChange={(e) => setSelectedRowDailyDate(e.target.value || 'ALL')}
+                    className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-2.5 py-1.5 rounded-xl text-xs font-semibold focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRowDailyDate(getTodayDateKey())}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      selectedRowDailyDate === getTodayDateKey()
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    Hari Ini
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRowDailyDate(getYesterdayDateKey())}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      selectedRowDailyDate === getYesterdayDateKey()
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    Kemarin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRowDailyDate('ALL')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      selectedRowDailyDate === 'ALL'
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    Semua Tanggal
+                  </button>
+                  {rowDailyRecap.availableDates
+                    .filter(
+                      (b) =>
+                        b.dateKey !== getTodayDateKey() &&
+                        b.dateKey !== getYesterdayDateKey()
+                    )
+                    .slice(0, 2)
+                    .map((bucket) => (
+                      <button
+                        key={bucket.dateKey}
+                        type="button"
+                        onClick={() => setSelectedRowDailyDate(bucket.dateKey)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                          selectedRowDailyDate === bucket.dateKey
+                            ? 'bg-emerald-600 text-white border-emerald-500'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                        }`}
+                      >
+                        {formatDateKeyShort(bucket.dateKey)} ({bucket.total})
+                      </button>
+                    ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={rowDailyExecutor}
+                    onChange={(e) => setRowDailyExecutor(e.target.value)}
+                    className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white p-2 rounded-xl text-xs font-semibold focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    <option value="ALL">Semua Eksekutor</option>
+                    {rowDailyExecutorOptions.map((ex) => (
+                      <option key={ex} value={ex}>
+                        {ex}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={rowDailyFeeder}
+                    onChange={(e) => setRowDailyFeeder(e.target.value)}
+                    className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white p-2 rounded-xl text-xs font-semibold focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    <option value="ALL">Semua Penyulang</option>
+                    {rowDailyFeederOptions.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-3 pt-0.5 tabular-nums flex-wrap">
+                  <span>
+                    Total: <b>{rowDailyRecap.total}</b>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    Selesai: <b>{rowDailyRecap.sudahCount}</b>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-600 dark:text-amber-400">
+                    Belum: <b>{rowDailyRecap.belumCount}</b>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Eviden: <b>{rowDailyRecap.totalBeforePhotos + rowDailyRecap.totalAfterPhotos}</b> foto
+                  </span>
+                </div>
               </div>
             )}
 

@@ -25,9 +25,22 @@ import {
   ChevronDown,
   ZoomIn,
   Upload,
-  Check
+  Check,
+  ClipboardList,
+  Copy
 } from 'lucide-react';
 import { RowTreeInspection, PoleData, UserAccount } from '../types';
+import { WhatsAppIcon } from './WhatsAppReportModal';
+import {
+  buildRowDailyRecapSummary,
+  extractTreeDateKey,
+  formatDateKeyIndonesian,
+  formatDateKeyShort,
+  formatTreeTimeOnly,
+  generateRowDailyWhatsAppMessage,
+  getTodayDateKey,
+  getYesterdayDateKey
+} from '../utils/rowRecapUtils';
 
 interface RowTreeInspectionManagerProps {
   rowTrees: RowTreeInspection[];
@@ -36,6 +49,8 @@ interface RowTreeInspectionManagerProps {
   onSaveTree: (tree: RowTreeInspection) => Promise<void> | void;
   onDeleteTree: (treeId: string) => Promise<void> | void;
   onFocusTreeOnMap: (tree: RowTreeInspection) => void;
+  onOpenDailyRecapWhatsApp?: (dateKey: string) => void;
+  onOpenTreeWhatsApp?: (tree: RowTreeInspection) => void;
   initialEditingTreeId?: string | null;
   onClearInitialEdit?: () => void;
 }
@@ -410,9 +425,19 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
   onSaveTree,
   onDeleteTree,
   onFocusTreeOnMap,
+  onOpenDailyRecapWhatsApp,
+  onOpenTreeWhatsApp,
   initialEditingTreeId,
   onClearInitialEdit
 }) => {
+  // Workspace Sub-Navigation: Daftar Peta Pohon vs Rekap Pekerjaan Harian ROW
+  const [activeSubView, setActiveSubView] = useState<'list' | 'recap'>('list');
+  const [recapDate, setRecapDate] = useState<string>(() => getTodayDateKey());
+  const [recapEksekutor, setRecapEksekutor] = useState<string>('ALL');
+  const [recapFeeder, setRecapFeeder] = useState<string>('ALL');
+  const [recapCopied, setRecapCopied] = useState<boolean>(false);
+  const [togglingTreeId, setTogglingTreeId] = useState<string | null>(null);
+
   // List Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Belum Eksekusi' | 'Sudah Eksekusi'>('ALL');
@@ -694,6 +719,66 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
   const totalCount = rowTrees.length;
   const belumCount = rowTrees.filter((t) => t.keteranganEksekusi === 'Belum Eksekusi').length;
   const sudahCount = rowTrees.filter((t) => t.keteranganEksekusi === 'Sudah Eksekusi').length;
+
+  const recapSummary = useMemo(() => {
+    return buildRowDailyRecapSummary(rowTrees, recapDate, recapEksekutor, recapFeeder);
+  }, [rowTrees, recapDate, recapEksekutor, recapFeeder]);
+
+  const todayRecapCount = useMemo(() => {
+    return buildRowDailyRecapSummary(rowTrees, getTodayDateKey()).total;
+  }, [rowTrees]);
+
+  const recapExecutorOptions = useMemo(() => {
+    const set = new Set<string>(['Tim Putih', 'Tim Hitam']);
+    rowTrees.forEach((t) => {
+      if (t.eksekutor) set.add(t.eksekutor.trim());
+    });
+    return Array.from(set);
+  }, [rowTrees]);
+
+  const recapFeederOptions = useMemo(() => {
+    const set = new Set<string>();
+    rowTrees.forEach((t) => {
+      if (t.penyulang) set.add(t.penyulang.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [rowTrees]);
+
+  const handleQuickToggleStatus = async (tree: RowTreeInspection) => {
+    setTogglingTreeId(tree.id);
+    try {
+      const nextStatus: RowTreeInspection['keteranganEksekusi'] =
+        tree.keteranganEksekusi === 'Sudah Eksekusi' ? 'Belum Eksekusi' : 'Sudah Eksekusi';
+      await onSaveTree({
+        ...tree,
+        keteranganEksekusi: nextStatus,
+        updatedAt: new Date().toISOString()
+      });
+    } finally {
+      setTogglingTreeId(null);
+    }
+  };
+
+  const handleCopyDailyRecap = async () => {
+    const message = generateRowDailyWhatsAppMessage({
+      rowTrees,
+      selectedDate: recapDate,
+      eksekutorFilter: recapEksekutor,
+      feederFilter: recapFeeder
+    });
+    try {
+      await navigator.clipboard.writeText(message);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = message;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setRecapCopied(true);
+    setTimeout(() => setRecapCopied(false), 2500);
+  };
 
   const currentParsedCoords = parseCoordinateString(coordText) || { lat: -3.6285, lng: 128.2321 };
 
@@ -1439,15 +1524,539 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={openNewForm}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-emerald-600/25 cursor-pointer btn-tactile shrink-0"
-        >
-          <Plus className="w-4 h-4 stroke-[2.5]" />
-          <span>Input Form Peta Pohon</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {onOpenDailyRecapWhatsApp && (
+            <button
+              type="button"
+              onClick={() => onOpenDailyRecapWhatsApp(recapDate)}
+              className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              title="Kirim rekapan pekerjaan harian Inspeksi ROW ke WhatsApp"
+            >
+              <WhatsAppIcon className="w-4 h-4 shrink-0" />
+              <span>Kirim Rekap WA</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openNewForm}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-emerald-600/25 cursor-pointer btn-tactile whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>Input Form Peta Pohon</span>
+          </button>
+        </div>
       </div>
+
+      {/* Submenu Navigation: Daftar Peta Pohon vs Rekap Pekerjaan Harian ROW */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-950/70 p-1 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setActiveSubView('list')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubView === 'list'
+                ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <TreePine className="w-4 h-4 shrink-0" />
+            <span>Daftar Peta Pohon</span>
+            <span className="text-[10.5px] font-black tabular-nums opacity-80">({totalCount})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubView('recap')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubView === 'recap'
+                ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4 shrink-0" />
+            <span>Rekap Pekerjaan Harian</span>
+            <span className="text-[10.5px] font-black tabular-nums opacity-80">
+              ({todayRecapCount} hari ini)
+            </span>
+          </button>
+        </div>
+
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 px-2 hidden md:flex items-center gap-2 tabular-nums">
+          <span>Hari Ini: <b className="text-slate-700 dark:text-slate-200">{todayRecapCount}</b> titik</span>
+          <span aria-hidden="true">·</span>
+          <span>Selesai Keseluruhan: <b className="text-emerald-600 dark:text-emerald-400">{sudahCount}/{totalCount}</b></span>
+        </div>
+      </div>
+
+      {activeSubView === 'recap' ? (
+        <div className="space-y-4 animate-tab-fade-slide">
+          {/* Date, Executor, Feeder Filter & WhatsApp Export Bar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5">
+                  <Calendar className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <input
+                    type="date"
+                    value={recapDate === 'ALL' ? '' : recapDate}
+                    onChange={(e) => setRecapDate(e.target.value || 'ALL')}
+                    className="bg-transparent text-xs font-bold text-slate-900 dark:text-white focus:outline-none cursor-pointer"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setRecapDate(getTodayDateKey())}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    recapDate === getTodayDateKey()
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-50 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  Hari Ini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecapDate(getYesterdayDateKey())}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    recapDate === getYesterdayDateKey()
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-50 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  Kemarin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecapDate('ALL')}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    recapDate === 'ALL'
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-50 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  Semua Tanggal
+                </button>
+
+                {recapSummary.availableDates
+                  .filter(
+                    (b) =>
+                      b.dateKey !== getTodayDateKey() &&
+                      b.dateKey !== getYesterdayDateKey()
+                  )
+                  .slice(0, 3)
+                  .map((bucket) => (
+                    <button
+                      key={bucket.dateKey}
+                      type="button"
+                      onClick={() => setRecapDate(bucket.dateKey)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                        recapDate === bucket.dateKey
+                          ? 'bg-emerald-600 text-white border-emerald-500'
+                          : 'bg-slate-50 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                      }`}
+                    >
+                      {formatDateKeyShort(bucket.dateKey)} ({bucket.total})
+                    </button>
+                  ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={recapEksekutor}
+                  onChange={(e) => setRecapEksekutor(e.target.value)}
+                  className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                >
+                  <option value="ALL">Semua Eksekutor</option>
+                  {recapExecutorOptions.map((ex) => (
+                    <option key={ex} value={ex}>
+                      {ex}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={recapFeeder}
+                  onChange={(e) => setRecapFeeder(e.target.value)}
+                  className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer max-w-[180px]"
+                >
+                  <option value="ALL">Semua Penyulang</option>
+                  {recapFeederOptions.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={handleCopyDailyRecap}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {recapCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{recapCopied ? 'Teks Tersalin!' : 'Salin Teks WA'}</span>
+                </button>
+
+                {onOpenDailyRecapWhatsApp && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenDailyRecapWhatsApp(recapDate)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md cursor-pointer btn-tactile whitespace-nowrap shrink-0"
+                  >
+                    <WhatsAppIcon className="w-4 h-4 shrink-0" />
+                    <span>Kirim Rekap via WA</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <span>
+                Periode Rekap: <b className="text-slate-800 dark:text-slate-100">{formatDateKeyIndonesian(recapDate, true)}</b>
+              </span>
+              <span className="tabular-nums">
+                {recapSummary.total} pekerjaan ditemukan
+              </span>
+            </div>
+          </div>
+
+          {/* 4-Column Daily Recap Summary Metrics */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                  Total Pekerjaan
+                </span>
+                <ClipboardList className="w-4 h-4 text-sky-500 shrink-0" />
+              </div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+                {recapSummary.total}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                {recapSummary.byFeeder.length} penyulang tercakup
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  Sudah Eksekusi
+                </span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              </div>
+              <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+                {recapSummary.sudahCount}
+              </div>
+              <div className="text-[11px] text-emerald-600/80 dark:text-emerald-300/80 font-semibold mt-0.5 tabular-nums">
+                {recapSummary.completionRate}% tuntas rabas
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                  Belum Eksekusi
+                </span>
+                <Clock className="w-4 h-4 text-amber-500 shrink-0" />
+              </div>
+              <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
+                {recapSummary.belumCount}
+              </div>
+              <div className="text-[11px] text-amber-600/80 dark:text-amber-300/80 font-semibold mt-0.5">
+                Menunggu rabas pohon
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                  Foto Eviden
+                </span>
+                <Camera className="w-4 h-4 text-teal-500 shrink-0" />
+              </div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+                {recapSummary.totalBeforePhotos + recapSummary.totalAfterPhotos}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                {recapSummary.totalBeforePhotos} sebelum · {recapSummary.totalAfterPhotos} sesudah
+              </div>
+            </div>
+          </div>
+
+          {/* 2-Column Breakdown: Regu Eksekutor & Sebaran Penyulang */}
+          {recapSummary.total > 0 && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                    <Users className="w-4 h-4 text-emerald-500" />
+                    <span>Capaian per Tim Eksekutor</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {recapSummary.byExecutor.length} regu
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {recapSummary.byExecutor.map((exec) => {
+                    const pct = exec.total > 0 ? Math.round((exec.sudah / exec.total) * 100) : 0;
+                    return (
+                      <div key={exec.label} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-800 dark:text-slate-100">{exec.label}</span>
+                          <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                            <b className="text-emerald-600 dark:text-emerald-400">{exec.sudah}</b> selesai ·{' '}
+                            <b className="text-amber-600 dark:text-amber-400">{exec.belum}</b> belum ·{' '}
+                            <b className="text-slate-800 dark:text-white">{exec.total}</b> total ({pct}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-sky-500" />
+                    <span>Rekap per Penyulang</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {recapSummary.byFeeder.length} penyulang
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto pr-1">
+                  {recapSummary.byFeeder.map((feeder) => {
+                    const pct = feeder.total > 0 ? Math.round((feeder.sudah / feeder.total) * 100) : 0;
+                    return (
+                      <div key={feeder.label} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs">
+                        <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                          {feeder.label}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                          <b className="text-emerald-600 dark:text-emerald-400">{feeder.sudah}</b>/{feeder.total} selesai ({pct}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Daily Execution Detail Table */}
+          {recapSummary.items.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-10 text-center space-y-3">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/30">
+                <ClipboardList className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-black text-slate-900 dark:text-white">
+                Belum Ada Rekapan Pekerjaan pada {formatDateKeyIndonesian(recapDate, false)}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Pilih tanggal lain yang sudah memiliki catatan inspeksi ROW atau tambahkan data pekerjaan baru melalui Form Peta Pohon.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {recapSummary.availableDates.slice(0, 3).map((bucket) => (
+                  <button
+                    key={bucket.dateKey}
+                    type="button"
+                    onClick={() => setRecapDate(bucket.dateKey)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer tabular-nums"
+                  >
+                    Buka Data {formatDateKeyShort(bucket.dateKey)} ({bucket.total} titik)
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={openNewForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md cursor-pointer btn-tactile"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Input Form Peta Pohon</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  Rincian Pelaksanaan Pekerjaan Inspeksi ROW
+                </h3>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {recapSummary.items.length} baris pekerjaan
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-3 w-10">No</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Waktu</th>
+                      <th className="py-2.5 px-3">Penyulang &amp; Section</th>
+                      <th className="py-2.5 px-3">Jenis Pohon</th>
+                      <th className="py-2.5 px-3">Petugas</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Eviden Foto</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Status Eksekusi</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {recapSummary.items.map((tree, idx) => {
+                      const beforePhotos = getTreeBeforePhotos(tree);
+                      const afterPhotos = getTreeAfterPhotos(tree);
+                      const isDone = tree.keteranganEksekusi === 'Sudah Eksekusi';
+                      const dateKey = extractTreeDateKey(tree);
+                      return (
+                        <tr
+                          key={tree.id}
+                          className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                        >
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-400 tabular-nums align-top">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap align-top tabular-nums">
+                            <div className="font-bold text-slate-800 dark:text-slate-100">
+                              {formatTreeTimeOnly(tree.waktu)}
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {formatDateKeyShort(dateKey)}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top min-w-[180px]">
+                            <div className="font-bold text-teal-600 dark:text-teal-400">
+                              {tree.penyulang}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {tree.section}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top min-w-[160px]">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {tree.pohon}
+                            </div>
+                            {tree.catatan && (
+                              <div className="text-[10.5px] text-slate-500 dark:text-slate-400 italic line-clamp-2 mt-0.5">
+                                {tree.catatan}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap align-top">
+                            <div className="font-bold text-slate-800 dark:text-slate-200">
+                              {tree.eksekutor}
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {tree.inspektor}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap align-top">
+                            <div className="flex items-center gap-1.5 tabular-nums">
+                              <button
+                                type="button"
+                                disabled={beforePhotos.length === 0}
+                                onClick={() =>
+                                  beforePhotos.length > 0 &&
+                                  setLightboxPhoto({
+                                    urls: beforePhotos,
+                                    activeIndex: 0,
+                                    title: `Eviden Sebelum - ${tree.pohon}`,
+                                    subtitle: `${tree.penyulang} · ${tree.section}`
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors ${
+                                  beforePhotos.length > 0
+                                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/20 cursor-pointer'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-default'
+                                }`}
+                              >
+                                Sblm: {beforePhotos.length}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={afterPhotos.length === 0}
+                                onClick={() =>
+                                  afterPhotos.length > 0 &&
+                                  setLightboxPhoto({
+                                    urls: afterPhotos,
+                                    activeIndex: 0,
+                                    title: `Eviden Sesudah - ${tree.pohon}`,
+                                    subtitle: `${tree.penyulang} · ${tree.section}`
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors ${
+                                  afterPhotos.length > 0
+                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20 cursor-pointer'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-default'
+                                }`}
+                              >
+                                Ssdh: {afterPhotos.length}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap align-top">
+                            <button
+                              type="button"
+                              disabled={togglingTreeId === tree.id}
+                              onClick={() => handleQuickToggleStatus(tree)}
+                              title="Klik untuk ubah status eksekusi"
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-60 ${
+                                isDone
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/25'
+                              }`}
+                            >
+                              {isDone ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Clock className="w-3.5 h-3.5" />}
+                              <span>{tree.keteranganEksekusi}</span>
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap align-top text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onFocusTreeOnMap(tree)}
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/20 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                                title="Lihat di Peta GIS"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditForm(tree)}
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+                                title="Edit data / unggah foto sesudah"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              {onOpenTreeWhatsApp && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTreeWhatsApp(tree)}
+                                  className="p-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                                  title="Kirim laporan titik pohon ini ke WhatsApp"
+                                >
+                                  <WhatsAppIcon className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-3 gap-3">
@@ -1810,6 +2419,8 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* Multi-Photo Lightbox (List View) */}

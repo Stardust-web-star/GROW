@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { 
   Map, BarChart3, AlertTriangle, FileText, Upload, Zap, Users, LogOut, 
-  ChevronLeft, Grid, X, ShieldCheck, Plus, Smartphone, Sun, Moon, TreePine
+  ChevronLeft, Grid, X, ShieldCheck, Plus, Smartphone, Sun, Moon, TreePine, ClipboardCheck
 } from 'lucide-react';
 import { GisPlnLogo } from './GisPlnLogo';
 import { GeometricBlueHeaderBg } from './GeometricBlueHeaderBg';
@@ -12,14 +12,15 @@ import { useTheme } from '../context/ThemeContext';
 import { WhatsAppIcon } from './WhatsAppReportModal';
 
 interface NavbarProps {
-  activeTab: 'map' | 'rowTrees' | 'clearance' | 'ai' | 'spk' | 'kmz' | 'users';
-  setActiveTab: (tab: 'map' | 'rowTrees' | 'clearance' | 'ai' | 'spk' | 'kmz' | 'users') => void;
+  activeTab: 'map' | 'rowTrees' | 'rowRecap' | 'clearance' | 'ai' | 'spk' | 'kmz' | 'users';
+  setActiveTab: (tab: 'map' | 'rowTrees' | 'rowRecap' | 'clearance' | 'ai' | 'spk' | 'kmz' | 'users') => void;
   totalPoles: number;
   totalSpans?: number;
   rowViolations: number;
   criticalPoles: number;
   canAccessRowTreeMenu?: boolean;
   pendingRowTreesCount?: number;
+  totalRowTreesCount?: number;
   onOpenWhatsAppReport?: () => void;
   masterName?: string;
   currentUser?: UserAccount | null;
@@ -39,6 +40,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   criticalPoles,
   canAccessRowTreeMenu = false,
   pendingRowTreesCount = 0,
+  totalRowTreesCount = 0,
   onOpenWhatsAppReport,
   masterName = 'TITIK TIANG BGL.kml',
   currentUser,
@@ -187,6 +189,27 @@ export const Navbar: React.FC<NavbarProps> = ({
                     )}
                   </button>
                 )}
+
+                <button
+                  ref={(el) => { tabBtnRefs.current['rowRecap'] = el; }}
+                  onClick={() => setActiveTab('rowRecap')}
+                  className={`relative z-10 flex items-center gap-1.5 px-2.5 xl:px-3 h-8 text-xs rounded-lg whitespace-nowrap shrink-0 cursor-pointer font-bold transition-colors duration-200 active:scale-[0.97] ${
+                    activeTab === 'rowRecap'
+                      ? `${indicator.ready ? 'bg-transparent' : 'bg-amber-400 border border-amber-300 shadow-md shadow-amber-400/20'} text-slate-950`
+                      : 'text-slate-100 hover:text-white hover:bg-slate-800/60 border border-transparent hover:border-slate-700/50'
+                  }`}
+                  title="Rekapan Pelaksanaan Pekerjaan Harian Inspeksi ROW"
+                >
+                  <ClipboardCheck className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${activeTab === 'rowRecap' ? 'text-slate-950 scale-110' : 'text-emerald-400'}`} />
+                  <span>Rekap ROW</span>
+                  {totalRowTreesCount > 0 && (
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black transition-colors duration-200 ${
+                      activeTab === 'rowRecap' ? 'bg-slate-950 text-amber-300' : 'bg-emerald-500 text-slate-950 shadow-xs'
+                    }`}>
+                      {totalRowTreesCount}
+                    </span>
+                  )}
+                </button>
 
                 {!isPetugasRow && (
                   <>
@@ -350,6 +373,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div key={activeTab} className="flex flex-col animate-tab-title">
               <h1 className="font-extrabold text-sm text-slate-900 dark:text-white tracking-tight leading-tight">
                 {activeTab === 'rowTrees' && 'Form Peta Pohon'}
+                {activeTab === 'rowRecap' && 'Rekap Harian Inspeksi ROW'}
                 {activeTab === 'clearance' && 'Jarak ROW & Kabel'}
                 {activeTab === 'ai' && 'GROW AI Predictive'}
                 {activeTab === 'spk' && 'Surat Perintah Kerja (SPK)'}
@@ -432,7 +456,24 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             )}
 
-            {/* Tab 3 (Petugas ROW): Laporan WA */}
+            {/* Tab 3 (Petugas ROW): Rekap Harian ROW */}
+            <button
+              onClick={() => setActiveTab('rowRecap')}
+              className={`flex flex-col items-center justify-center py-1 px-2.5 rounded-2xl active:scale-95 transition-colors duration-150 cursor-pointer ${
+                activeTab === 'rowRecap'
+                  ? 'text-emerald-600 dark:text-emerald-400 font-bold'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-bold'
+              }`}
+            >
+              <div className={`px-3.5 py-0.5 rounded-full transition-all duration-200 ease-out ${
+                activeTab === 'rowRecap' ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 shadow-xs scale-105 -translate-y-0.5' : 'scale-100'
+              }`}>
+                <ClipboardCheck className="w-5 h-5" />
+              </div>
+              <span className="text-[10px] mt-0.5 tracking-tight">Rekap ROW</span>
+            </button>
+
+            {/* Tab 4 (Petugas ROW): Laporan WA */}
             {onOpenWhatsAppReport && (
               <button
                 onClick={onOpenWhatsAppReport}
@@ -509,13 +550,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         <button
           onClick={() => setShowMobileMenu(true)}
           className={`flex flex-col items-center justify-center py-1 px-2.5 rounded-2xl active:scale-95 transition-colors duration-150 cursor-pointer ${
-            ['kmz', 'users', 'rowTrees'].includes(activeTab) || showMobileMenu
+            ['kmz', 'users', 'rowTrees', 'rowRecap'].includes(activeTab) || showMobileMenu
               ? 'text-cyan-600 dark:text-cyan-400 font-bold'
               : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-bold'
           }`}
         >
           <div className={`px-3.5 py-0.5 rounded-full transition-all duration-200 ease-out ${
-            ['kmz', 'users', 'rowTrees'].includes(activeTab) || showMobileMenu ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 shadow-xs scale-105 -translate-y-0.5' : 'scale-100'
+            ['kmz', 'users', 'rowTrees', 'rowRecap'].includes(activeTab) || showMobileMenu ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 shadow-xs scale-105 -translate-y-0.5' : 'scale-100'
           }`}>
             <Grid className="w-5 h-5" />
           </div>
@@ -676,6 +717,35 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <span className="text-xs text-emerald-500 font-bold">›</span>
                 </button>
               )}
+
+              {/* Rekap Pelaksanaan Pekerjaan Harian Inspeksi ROW */}
+              <button
+                onClick={() => {
+                  setActiveTab('rowRecap');
+                  setShowMobileMenu(false);
+                }}
+                className="w-full flex items-center justify-between p-3 rounded-xl bg-teal-500/10 hover:bg-teal-500/20 dark:bg-teal-950/40 dark:hover:bg-teal-900/40 border border-teal-500/35 text-left transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <ClipboardCheck className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-black text-teal-800 dark:text-teal-300 flex items-center gap-1.5">
+                      <span>Rekap Harian Inspeksi ROW</span>
+                      {totalRowTreesCount > 0 && (
+                        <span className="text-[9px] bg-teal-600 text-white font-black px-1.5 py-0.2 rounded-full">
+                          {totalRowTreesCount}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-teal-600/80 dark:text-teal-400/80">
+                      Rekapan pelaksanaan pekerjaan harian &amp; kirim laporan WA
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs text-teal-500 font-bold">›</span>
+              </button>
 
               {/* Kirim Laporan WhatsApp */}
               {onOpenWhatsAppReport && (

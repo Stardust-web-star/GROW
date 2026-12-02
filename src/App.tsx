@@ -286,13 +286,26 @@ export default function App() {
   const [whatsAppCategory, setWhatsAppCategory] = useState<ReportCategory>('spk');
   const [whatsAppSpkId, setWhatsAppSpkId] = useState<string | undefined>(undefined);
   const [whatsAppPoleId, setWhatsAppPoleId] = useState<string | undefined>(undefined);
+  const [whatsAppTreeId, setWhatsAppTreeId] = useState<string | undefined>(undefined);
+  const [whatsAppRowDailyDate, setWhatsAppRowDailyDate] = useState<string | undefined>(undefined);
 
-  const handleOpenWhatsAppReport = useCallback((cat: ReportCategory = 'spk', spkId?: string, poleId?: string) => {
-    setWhatsAppCategory(cat);
-    if (spkId) setWhatsAppSpkId(spkId);
-    if (poleId) setWhatsAppPoleId(poleId);
-    setShowWhatsAppModal(true);
-  }, []);
+  const handleOpenWhatsAppReport = useCallback(
+    (
+      cat: ReportCategory = 'spk',
+      spkId?: string,
+      poleId?: string,
+      treeId?: string,
+      rowDailyDate?: string
+    ) => {
+      setWhatsAppCategory(cat);
+      if (spkId) setWhatsAppSpkId(spkId);
+      if (poleId) setWhatsAppPoleId(poleId);
+      if (treeId) setWhatsAppTreeId(treeId);
+      if (rowDailyDate !== undefined) setWhatsAppRowDailyDate(rowDailyDate);
+      setShowWhatsAppModal(true);
+    },
+    []
+  );
 
   // Feeder Custom Colors & Visibility state (matching user's reference)
   const [feederColors, setFeederColors] = useState<Record<string, string>>({
@@ -1347,6 +1360,12 @@ export default function App() {
                 setFocusedTree(tree);
                 handleSelectTab('map');
               }}
+              onOpenDailyRecapWhatsApp={(dateKey) =>
+                handleOpenWhatsAppReport('rowDaily', undefined, undefined, undefined, dateKey)
+              }
+              onOpenTreeWhatsApp={(tree) =>
+                handleOpenWhatsAppReport('tree', undefined, undefined, tree.id)
+              }
               initialEditingTreeId={editingTreeId}
               onClearInitialEdit={() => setEditingTreeId(null)}
             />
@@ -1620,10 +1639,14 @@ export default function App() {
         isOpen={showWhatsAppModal}
         onClose={() => setShowWhatsAppModal(false)}
         poles={poles}
+        spans={spans}
         spks={spks}
+        rowTrees={rowTrees}
         initialCategory={whatsAppCategory}
         initialSpkId={whatsAppSpkId}
         initialPoleId={whatsAppPoleId}
+        initialTreeId={whatsAppTreeId}
+        initialRowDailyDate={whatsAppRowDailyDate}
       />
 
     </div>
