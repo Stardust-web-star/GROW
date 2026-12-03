@@ -289,103 +289,102 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
             </div>
 
             {/* 4 Hero KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 items-stretch">
               
               {/* Card 1: Total Potensi ENS */}
-              {/* Card 1: Total Potensi ENS */}
-              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-rose-300 dark:border-rose-500/30 shadow-xs dark:shadow-md space-y-2 transition-all">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300 uppercase tracking-wider flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-rose-300 dark:border-rose-500/30 shadow-xs dark:shadow-md flex flex-col justify-between h-full gap-3 transition-all">
+                <div className="flex items-center justify-between gap-2 min-h-[24px]">
+                  <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300 uppercase tracking-wide flex items-center gap-1.5 whitespace-nowrap">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
                     <span>Total Potensi ENS</span>
                   </span>
-                  <span className="text-[9px] font-mono font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 px-1.5 py-0.5 rounded">
+                  <span className="text-[9.5px] font-mono font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 px-2 py-0.5 rounded whitespace-nowrap shrink-0">
                     SUTM 20 kV
                   </span>
                 </div>
-                <div>
-                  <div className="text-2xl sm:text-3xl font-black font-mono text-slate-900 dark:text-white">
+                <div className="min-h-[50px] flex flex-col justify-center">
+                  <div className="text-2xl font-black font-mono tracking-tight tabular-nums leading-none text-slate-900 dark:text-white whitespace-nowrap">
                     {currentEns.totalPotentialEnsKwh.toLocaleString('id-ID')}{' '}
                     <span className="text-xs font-sans text-rose-600 dark:text-rose-400 font-bold">kWh</span>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1.5">
                     ({currentEns.totalPotentialEnsMwh.toLocaleString('id-ID')} MWh)
                   </div>
                 </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight pt-1 border-t border-slate-200 dark:border-slate-800/80">
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-relaxed pt-2.5 border-t border-slate-200 dark:border-slate-800/80 min-h-[44px]">
                   Estimasi energi padam jika terjadi trip akibat pelanggaran ROW &lt; 3m.
                 </p>
               </div>
 
               {/* Card 2: Proyeksi Kerugian Pendapatan */}
-              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-amber-300 dark:border-amber-500/30 shadow-xs dark:shadow-md space-y-2 transition-all">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1">
-                    <DollarSign className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-amber-300 dark:border-amber-500/30 shadow-xs dark:shadow-md flex flex-col justify-between h-full gap-3 transition-all">
+                <div className="flex items-center justify-between gap-2 min-h-[24px]">
+                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 uppercase tracking-wide flex items-center gap-1.5 whitespace-nowrap">
+                    <DollarSign className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span>Kerugian Penjualan</span>
                   </span>
-                  <span className="text-[9px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded">
+                  <span className="text-[9.5px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded whitespace-nowrap shrink-0">
                     Lost Sales
                   </span>
                 </div>
-                <div>
-                  <div className="text-xl sm:text-2xl font-black font-mono text-amber-600 dark:text-amber-400">
+                <div className="min-h-[50px] flex flex-col justify-center">
+                  <div className="text-2xl font-black font-mono tracking-tight tabular-nums leading-none text-amber-600 dark:text-amber-400 whitespace-nowrap">
                     Rp {currentEns.totalPotentialLossRp.toLocaleString('id-ID')}
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
                     Basis Tarif Rp 1.444,70 / kWh
                   </div>
                 </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight pt-1 border-t border-slate-200 dark:border-slate-800/80">
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-relaxed pt-2.5 border-t border-slate-200 dark:border-slate-800/80 min-h-[44px]">
                   Nilai pendapatan listrik PLN yang hilang selama durasi pemadaman {outageHours} jam.
                 </p>
               </div>
 
               {/* Card 3: ENS Terselamatkan (Mitigasi ROW) */}
-              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-emerald-300 dark:border-emerald-500/30 shadow-xs dark:shadow-md space-y-2 transition-all">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-emerald-300 dark:border-emerald-500/30 shadow-xs dark:shadow-md flex flex-col justify-between h-full gap-3 transition-all">
+                <div className="flex items-center justify-between gap-2 min-h-[24px]">
+                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide flex items-center gap-1.5 whitespace-nowrap">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span>ENS Diselamatkan</span>
                   </span>
-                  <span className="text-[9px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded">
+                  <span className="text-[9.5px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded whitespace-nowrap shrink-0">
                     Mitigasi 85%
                   </span>
                 </div>
-                <div>
-                  <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
+                <div className="min-h-[50px] flex flex-col justify-center">
+                  <div className="text-2xl font-black font-mono tracking-tight tabular-nums leading-none text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                     {currentEns.totalSavedEnsKwh.toLocaleString('id-ID')}{' '}
                     <span className="text-xs font-sans text-emerald-700 dark:text-emerald-300 font-bold">kWh</span>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1.5">
                     ({(currentEns.totalSavedEnsKwh / 1000).toFixed(2)} MWh)
                   </div>
                 </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight pt-1 border-t border-slate-200 dark:border-slate-800/80">
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-relaxed pt-2.5 border-t border-slate-200 dark:border-slate-800/80 min-h-[44px]">
                   Energi listrik yang berhasil diamankan bila SPK rabas pohon selesai tepat waktu.
                 </p>
               </div>
 
               {/* Card 4: Penyelamatan Finansial */}
-              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-cyan-300 dark:border-cyan-500/30 shadow-xs dark:shadow-md space-y-2 transition-all">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 uppercase tracking-wider flex items-center gap-1">
-                    <TrendingDown className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-                    <span>Pendapatan Diamankan</span>
+              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-cyan-300 dark:border-cyan-500/30 shadow-xs dark:shadow-md flex flex-col justify-between h-full gap-3 transition-all">
+                <div className="flex items-center justify-between gap-2 min-h-[24px]">
+                  <span className="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 uppercase tracking-wide flex items-center gap-1.5 whitespace-nowrap">
+                    <TrendingDown className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                    <span>Pendapatan Aman</span>
                   </span>
-                  <span className="text-[9px] font-mono font-bold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 px-1.5 py-0.5 rounded">
+                  <span className="text-[9.5px] font-mono font-bold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 px-2 py-0.5 rounded whitespace-nowrap shrink-0">
                     Saved Revenue
                   </span>
                 </div>
-                <div>
-                  <div className="text-xl sm:text-2xl font-black font-mono text-cyan-600 dark:text-cyan-300">
+                <div className="min-h-[50px] flex flex-col justify-center">
+                  <div className="text-2xl font-black font-mono tracking-tight tabular-nums leading-none text-cyan-600 dark:text-cyan-300 whitespace-nowrap">
                     Rp {currentEns.totalSavedRevenueRp.toLocaleString('id-ID')}
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
                     Efisiensi Pemeliharaan ULP
                   </div>
                 </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight pt-1 border-t border-slate-200 dark:border-slate-800/80">
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-relaxed pt-2.5 border-t border-slate-200 dark:border-slate-800/80 min-h-[44px]">
                   Potensi pendapatan penjualan yang terselamatkan bagi PLN ULP Baguala.
                 </p>
               </div>

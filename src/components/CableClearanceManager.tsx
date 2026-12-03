@@ -257,45 +257,69 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
           <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
             <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-800 uppercase tracking-wider text-[11px]">
               <tr>
-                <th className="p-3">Jenis Jaringan Listrik</th>
-                <th className="p-3">Tegangan</th>
-                <th className="p-3">Batas Jarak Aman Minimum (ROW)</th>
-                <th className="p-3">Ketentuan Khusus</th>
+                <th className="px-4 py-3.5 w-[29%]">Jenis Jaringan Listrik</th>
+                <th className="px-4 py-3.5 w-[17%] whitespace-nowrap">Tegangan</th>
+                <th className="px-4 py-3.5 w-[20%] whitespace-nowrap">Batas Jarak Aman (ROW)</th>
+                <th className="px-4 py-3.5 w-[34%]">Ketentuan Khusus</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 [&_td]:align-middle">
               <tr className="bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                <td className="p-3.5 font-bold text-slate-900 dark:text-white">
-                  <span className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded font-mono text-[11px] mr-2">JTR</span>
-                  Jaringan Tegangan Rendah (JTR)
+                <td className="px-4 py-3.5 font-bold text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center justify-center w-12 py-0.5 rounded font-mono text-[11px] shrink-0 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                      JTR
+                    </span>
+                    <span className="leading-snug">Jaringan Tegangan Rendah (JTR)</span>
+                  </div>
                 </td>
-                <td className="p-3.5 font-mono text-amber-600 dark:text-amber-300 font-bold">220 V – 380 V</td>
-                <td className="p-3.5 font-black text-emerald-600 dark:text-emerald-400 text-sm">Minimal 1 Meter</td>
-                <td className="p-3.5 text-slate-600 dark:text-slate-300 leading-relaxed">
+                <td className="px-4 py-3.5 font-mono text-amber-600 dark:text-amber-300 font-bold whitespace-nowrap">
+                  220 V – 380 V
+                </td>
+                <td className="px-4 py-3.5 font-black text-emerald-600 dark:text-emerald-400 text-sm whitespace-nowrap">
+                  Minimal 1 Meter
+                </td>
+                <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300 leading-relaxed">
                   Jarak aman kabel udara dari atap/dinding bangunan atau dahan pohon. Jarak aman lintasan jalan raya 5-6 meter.
                 </td>
               </tr>
 
               <tr className="bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                <td className="p-3.5 font-bold text-slate-900 dark:text-white">
-                  <span className="bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono text-[11px] mr-2">JTM</span>
-                  Jaringan Tegangan Menengah (JTM / SUTM)
+                <td className="px-4 py-3.5 font-bold text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center justify-center w-12 py-0.5 rounded font-mono text-[11px] shrink-0 bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                      JTM
+                    </span>
+                    <span className="leading-snug">Jaringan Tegangan Menengah (JTM / SUTM)</span>
+                  </div>
                 </td>
-                <td className="p-3.5 font-mono text-amber-600 dark:text-amber-300 font-bold">20 kV (20.000 V)</td>
-                <td className="p-3.5 font-black text-amber-600 dark:text-amber-400 text-sm">Minimal 3 Meter</td>
-                <td className="p-3.5 text-slate-600 dark:text-slate-300 leading-relaxed">
+                <td className="px-4 py-3.5 font-mono text-amber-600 dark:text-amber-300 font-bold whitespace-nowrap">
+                  20 kV (20.000 V)
+                </td>
+                <td className="px-4 py-3.5 font-black text-amber-600 dark:text-amber-400 text-sm whitespace-nowrap">
+                  Minimal 3 Meter
+                </td>
+                <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300 leading-relaxed">
                   Berlaku untuk jarak horizontal maupun vertikal terhadap bangunan, pepohonan, baliho, antene, dan aktivitas pekerja konstruksi.
                 </td>
               </tr>
 
               <tr className="bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                <td className="p-3.5 font-bold text-slate-900 dark:text-white">
-                  <span className="bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded font-mono text-[11px] mr-2">SUTT</span>
-                  Saluran Udara Tegangan Tinggi (SUTT / SUTET)
+                <td className="px-4 py-3.5 font-bold text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center justify-center w-12 py-0.5 rounded font-mono text-[11px] shrink-0 bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                      SUTT
+                    </span>
+                    <span className="leading-snug">Saluran Udara Tegangan Tinggi (SUTT / SUTET)</span>
+                  </div>
                 </td>
-                <td className="p-3.5 font-mono text-amber-600 dark:text-amber-300 font-bold">150 kV – 500 kV</td>
-                <td className="p-3.5 font-black text-rose-600 dark:text-rose-400 text-sm">Minimal 5 s.d 9+ Meter</td>
-                <td className="p-3.5 text-slate-600 dark:text-slate-300 leading-relaxed">
+                <td className="px-4 py-3.5 font-mono text-amber-600 dark:text-amber-300 font-bold whitespace-nowrap">
+                  150 kV – 500 kV
+                </td>
+                <td className="px-4 py-3.5 font-black text-rose-600 dark:text-rose-400 text-sm whitespace-nowrap">
+                  Minimal 5 s.d 9+ Meter
+                </td>
+                <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300 leading-relaxed">
                   Tergantung pada jenis menara/tower dan level tegangan (diatur ketat di dalam lampiran <i>Permen ESDM</i>).
                 </td>
               </tr>
@@ -639,16 +663,16 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
               <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
                 <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-800 uppercase tracking-wider text-[11px]">
                   <tr>
-                    <th className="p-4">ID & Kode Tiang</th>
-                    <th className="p-4">Jenis & Tegangan</th>
-                    <th className="p-4">Lokasi / Penyulang</th>
-                    <th className="p-4">Jarak Saat Ini / Min ROW</th>
-                    <th className="p-4">Objek Terdekat</th>
-                    <th className="p-4">Status ROW Permen ESDM</th>
-                    <th className="p-4 text-center">Tindakan Lapangan</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">ID &amp; Kode Tiang</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Jenis &amp; Tegangan</th>
+                    <th className="px-4 py-3.5">Lokasi / Penyulang</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Jarak / Min ROW</th>
+                    <th className="px-4 py-3.5">Objek Terdekat</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Status ROW</th>
+                    <th className="px-4 py-3.5 text-center whitespace-nowrap">Tindakan Lapangan</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 [&_td]:align-middle">
                   {displayedPoles.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400">
@@ -660,16 +684,21 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                       const isViolation = checkIsRowViolation(pole.clearanceDistanceMeters, pole.type);
                       const minReq = getMinRowRequirement(pole.type);
                       const isCritical = pole.clearanceDistanceMeters < (minReq / 2);
+                      const statusPillLabel = isCritical
+                        ? 'Bahaya Kritis'
+                        : isViolation
+                          ? 'Pelanggaran ROW'
+                          : 'Aman (Sesuai ROW)';
 
                       return (
                         <tr key={pole.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                          <td className="p-4 font-bold">
-                            <div className="text-slate-900 dark:text-white text-sm font-mono">{pole.id}</div>
-                            <div className="text-amber-600 dark:text-amber-400 font-mono text-[11px]">{pole.code}</div>
+                          <td className="px-4 py-3.5 font-bold whitespace-nowrap">
+                            <div className="text-slate-900 dark:text-white text-[13px] font-mono leading-tight">{pole.id}</div>
+                            <div className="text-amber-600 dark:text-amber-400 font-mono text-[11px] mt-0.5">{pole.code}</div>
                           </td>
 
-                          <td className="p-4 font-bold">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono ${
+                          <td className="px-4 py-3.5 font-bold whitespace-nowrap">
+                            <span className={`inline-flex items-center px-2.5 py-1 rounded text-[10.5px] font-mono ${
                               pole.type === 'TR'
                                 ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                                 : pole.type === 'TT'
@@ -680,12 +709,12 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             </span>
                           </td>
 
-                          <td className="p-4">
-                            <div className="font-semibold text-slate-800 dark:text-slate-200">{pole.locationName}</div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">{pole.feeder}</div>
+                          <td className="px-4 py-3.5">
+                            <div className="font-semibold text-slate-800 dark:text-slate-200 leading-snug max-w-[200px]">{pole.locationName}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{pole.feeder}</div>
                           </td>
 
-                          <td className="p-4">
+                          <td className="px-4 py-3.5 whitespace-nowrap">
                             {editingPoleId === pole.id ? (
                               <div className="flex items-center gap-2">
                                 <input
@@ -697,19 +726,19 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                                 />
                                 <button
                                   onClick={() => handleSaveEdit(pole.id)}
-                                  className="bg-amber-400 text-slate-950 font-bold px-2 py-1 rounded text-[10px]"
+                                  className="bg-amber-400 text-slate-950 font-bold px-2 py-1 rounded text-[10px] cursor-pointer"
                                 >
                                   Simpan
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex items-center gap-2">
-                                <span className={`text-base font-black ${
+                              <div className="flex items-center gap-1.5">
+                                <span className={`text-sm font-black tabular-nums ${
                                   isCritical ? 'text-rose-600 dark:text-rose-400' : isViolation ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
                                 }`}>
                                   {pole.clearanceDistanceMeters}m
                                 </span>
-                                <span className="text-[10px] text-slate-500 font-mono">
+                                <span className="text-[10.5px] text-slate-500 font-mono">
                                   (Min {minReq}m)
                                 </span>
                                 <button
@@ -717,7 +746,7 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                                     setEditingPoleId(pole.id);
                                     setEditDistanceValue(pole.clearanceDistanceMeters);
                                   }}
-                                  className="text-[10px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline"
+                                  className="text-[10.5px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline cursor-pointer ml-0.5"
                                 >
                                   Edit
                                 </button>
@@ -725,33 +754,44 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             )}
                           </td>
 
-                          <td className="p-4 font-medium text-slate-700 dark:text-slate-300">
-                            {pole.clearanceObject}
+                          <td className="px-4 py-3.5 font-medium text-slate-700 dark:text-slate-300">
+                            {pole.autoCriticalByTree ? (
+                              <div className="space-y-0.5 max-w-[200px]">
+                                <div className="font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                                  🌳 {pole.autoCriticalByTree.treeName}
+                                </div>
+                                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                  Pohon belum eksekusi (±{pole.autoCriticalByTree.distanceMeters}m)
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="block max-w-[200px] leading-snug">{pole.clearanceObject}</span>
+                            )}
                           </td>
 
-                          <td className="p-4">
-                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border ${
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
                               isCritical
                                 ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40 animate-pulse'
                                 : isViolation
                                   ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
                                   : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                             }`}>
-                              {isViolation ? <AlertTriangle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                              <span>{pole.clearanceStatus}</span>
+                              {isViolation ? <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                              <span>{statusPillLabel}</span>
                             </span>
                             {pole.autoCriticalByTree && (
-                              <div className="mt-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                                🌳 Kritis otomatis (±{pole.autoCriticalByTree.distanceMeters}m dari pohon belum eksekusi)
+                              <div className="mt-1.5 text-[10.5px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                                🌳 Kritis otomatis (±{pole.autoCriticalByTree.distanceMeters}m)
                               </div>
                             )}
                           </td>
 
-                          <td className="p-4 text-center">
-                            <div className="flex items-center justify-center gap-2">
+                          <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-2 flex-nowrap">
                               <button
                                 onClick={() => onOpenMapAtPole(pole)}
-                                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 p-2 rounded-xl border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
+                                className="w-9 h-9 flex items-center justify-center shrink-0 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
                                 title="Lihat di Peta GIS"
                               >
                                 <ExternalLink className="w-4 h-4 text-amber-500 dark:text-amber-400" />
@@ -759,19 +799,19 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
 
                               <button
                                 onClick={() => onCreateSpkForPole(pole)}
-                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
+                                className={`h-9 px-3.5 inline-flex items-center justify-center gap-1.5 rounded-xl font-bold text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                                   isViolation
                                     ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-md'
                                     : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                                 }`}
                               >
-                                <FileText className="w-3.5 h-3.5" />
+                                <FileText className="w-3.5 h-3.5 shrink-0" />
                                 <span>Buat SPK Rabas</span>
                               </button>
 
                               <button
                                 onClick={() => setPoleToDelete(pole)}
-                                className="bg-rose-500/10 hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-rose-500/20 dark:text-rose-300 dark:hover:text-white p-2 rounded-xl border border-rose-500/30 transition-all cursor-pointer"
+                                className="w-9 h-9 flex items-center justify-center shrink-0 bg-rose-500/10 hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-rose-500/20 dark:text-rose-300 dark:hover:text-white rounded-xl border border-rose-500/30 transition-all cursor-pointer"
                                 title="Hapus Tiang dari Sistem GIS"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -908,17 +948,17 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
               <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
                 <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-800 uppercase tracking-wider text-[11px]">
                   <tr>
-                    <th className="p-4">ID Kabel & Penyulang</th>
-                    <th className="p-4">Menghubungkan Tiang</th>
-                    <th className="p-4">Jenis Kabel Konduktor</th>
-                    <th className="p-4">Panjang (Spat)</th>
-                    <th className="p-4">Jarak Pohon & Bangunan</th>
-                    <th className="p-4">Kondisi Kabel</th>
-                    <th className="p-4">Status ROW</th>
-                    <th className="p-4 text-center">Tindakan Kabel</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">ID Kabel &amp; Penyulang</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Menghubungkan Tiang</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Jenis Konduktor</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Panjang (Spat)</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Jarak Objek</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Kondisi Kabel</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Status ROW</th>
+                    <th className="px-4 py-3.5 text-center whitespace-nowrap">Tindakan Kabel</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 [&_td]:align-middle">
                   {displayedSpans.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="p-8 text-center text-slate-500 dark:text-slate-400">
@@ -942,38 +982,38 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
 
                       return (
                         <tr key={span.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                          <td className="p-4">
+                          <td className="px-4 py-3.5 whitespace-nowrap">
                             <div className="font-mono font-bold text-slate-900 dark:text-white text-xs">{span.id}</div>
-                            <span className="inline-block mt-1 bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded text-[10px] font-bold border border-amber-500/30">
+                            <span className="inline-block mt-1 bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded text-[10px] font-bold border border-amber-500/30 whitespace-nowrap">
                               {effectiveFeeder}
                             </span>
                           </td>
 
-                          <td className="p-4">
-                            <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+                          <td className="px-4 py-3.5">
+                            <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
                               <span className="text-amber-600 dark:text-amber-400 font-mono">{fromCode}</span>
                               <span className="text-slate-400 dark:text-slate-500">↔</span>
                               <span className="text-amber-600 dark:text-amber-400 font-mono">{toCode}</span>
                             </div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug max-w-[200px]">
                               {fromPole?.locationName || toPole?.locationName || 'Jalur Distribusi ULP Baguala'}
                             </div>
                           </td>
 
-                          <td className="p-4">
-                            <span className="font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/90 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <span className="inline-block font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/90 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
                               {span.conductorType}
                             </span>
                           </td>
 
-                          <td className="p-4">
+                          <td className="px-4 py-3.5 whitespace-nowrap">
                             <div className="font-mono font-bold text-sm text-sky-600 dark:text-sky-400">
                               {span.lengthMeters} m
                             </div>
                             <span className="text-[10px] text-slate-500">Spat Jaringan</span>
                           </td>
 
-                          <td className="p-4">
+                          <td className="px-4 py-3.5 whitespace-nowrap">
                             <div className="space-y-0.5">
                               <div className="text-[11px]">
                                 🌳 Pohon: <b className={treeDist < 3.0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>{treeDist}m</b>
@@ -984,8 +1024,8 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             </div>
                           </td>
 
-                          <td className="p-4">
-                            <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <span className={`inline-block px-2.5 py-0.5 rounded text-[11px] font-bold whitespace-nowrap ${
                               span.cableCondition === 'Baik' || !span.cableCondition
                                 ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                                 : 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30'
@@ -994,38 +1034,38 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             </span>
                           </td>
 
-                          <td className="p-4">
-                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
                               isCrit
                                 ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40 animate-pulse'
                                 : isViol
                                   ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
                                   : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                             }`}>
-                              {isViol ? <AlertTriangle className="w-3 h-3 text-rose-600 dark:text-rose-400" /> : <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
-                              <span>{isCrit ? 'Kritis (<1.5m)' : isViol ? 'ROW <3.0m' : 'Aman (≥3.0m)'}</span>
+                              {isViol ? <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" /> : <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />}
+                              <span>{isCrit ? 'Bahaya Kritis' : isViol ? 'ROW <3.0m' : 'Aman (≥3.0m)'}</span>
                             </span>
                             {span.autoCriticalByTree && (
-                              <div className="mt-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                                🌳 Pohon: {span.autoCriticalByTree.treeName} (±{span.autoCriticalByTree.distanceMeters}m)
+                              <div className="mt-1.5 text-[10.5px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                                🌳 {span.autoCriticalByTree.treeName} (±{span.autoCriticalByTree.distanceMeters}m)
                               </div>
                             )}
                           </td>
 
-                          <td className="p-4 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
+                          <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-2 flex-nowrap">
                               <button
                                 onClick={() => setSelectedSpanForEdit(span)}
-                                className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 text-xs transition-all shadow-sm cursor-pointer"
+                                className="h-9 px-3.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-xl inline-flex items-center justify-center gap-1.5 text-xs whitespace-nowrap shrink-0 transition-all shadow-sm cursor-pointer"
                                 title="Ubah Informasi Kabel"
                               >
-                                <Edit3 className="w-3.5 h-3.5" />
+                                <Edit3 className="w-3.5 h-3.5 shrink-0" />
                                 <span>Ubah Info</span>
                               </button>
 
                               <button
                                 onClick={() => handleDeleteSpanItem(span)}
-                                className="bg-rose-600 hover:bg-rose-500 text-white font-bold p-2 rounded-xl flex items-center justify-center transition-all shadow-sm cursor-pointer"
+                                className="w-9 h-9 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl flex items-center justify-center shrink-0 transition-all shadow-sm cursor-pointer"
                                 title="Hapus Kabel Ini dari Sistem GIS"
                               >
                                 <Trash2 className="w-4 h-4" />
