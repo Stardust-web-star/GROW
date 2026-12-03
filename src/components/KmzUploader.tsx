@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { parseKmzOrKmlFile } from '../utils/kmzParser';
 import {
   PoleData,
@@ -27,7 +27,10 @@ import {
   FileSpreadsheet,
   Camera,
   X,
-  Download
+  Download,
+  Edit3,
+  Save,
+  RotateCcw
 } from 'lucide-react';
 
 interface KmzUploaderProps {
@@ -42,11 +45,20 @@ interface KmzUploaderProps {
     fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => Promise<void> | void;
   onLoadSampleKmz: () => void;
-  onRestoreMasterData?: () => void;
+  onRestoreMasterData?: () => Promise<void> | void;
+  onUpdateMasterData?: (newName: string, newNotes?: string) => Promise<void> | void;
+  onDeleteMasterData?: () => Promise<void> | void;
   masterName?: string;
+  masterNotes?: string;
+  isMasterCleared?: boolean;
   totalMasterPoles?: number;
+  totalMasterSpans?: number;
   uploadHistory?: KmzUploadHistoryRecord[];
-  onDeleteUploadHistory?: (historyId: string) => Promise<void> | void;
+  onUpdateUploadHistory?: (
+    historyId: string,
+    updates: { fileName: string; notes?: string }
+  ) => Promise<void> | void;
+  onDeleteUploadHistory?: (historyId: string, deleteMasterToo?: boolean) => Promise<void> | void;
   onOpenMap?: () => void;
   onOpenRowTreeMenu?: () => void;
 }
@@ -97,13 +109,20 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
   onImportTreesSuccess,
   onLoadSampleKmz,
   onRestoreMasterData,
+  onUpdateMasterData,
+  onDeleteMasterData,
   masterName = 'TITIK TIANG BGL.kml',
+  masterNotes = '',
+  isMasterCleared = false,
   totalMasterPoles = 2980,
+  totalMasterSpans = 0,
   uploadHistory = [],
+  onUpdateUploadHistory,
   onDeleteUploadHistory,
   onOpenMap,
   onOpenRowTreeMenu
 }) => {
+  const uploadSectionRef = useRef<HTMLDivElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -130,11 +149,30 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
   const [treeExecutor, setTreeExecutor] = useState<string>('Tim Putih');
   const [treeStatusMode, setTreeStatusMode] = useState<'AUTO' | 'Belum Eksekusi' | 'Sudah Eksekusi'>('AUTO');
 
-  // History list filters & inline delete confirmation
+  // Master Data card inline edit & delete confirmation states
+  const [isEditingMaster, setIsEditingMaster] = useState(false);
+  const [editMasterName, setEditMasterName] = useState('');
+  const [editMasterNotes, setEditMasterNotes] = useState('');
+  const [isSavingMaster, setIsSavingMaster] = useState(false);
+  const [confirmDeleteMaster, setConfirmDeleteMaster] = useState(false);
+  const [isDeletingMaster, setIsDeletingMaster] = useState(false);
+
+  // History list filters, inline edit & inline delete confirmation
   const [historyFilter, setHistoryFilter] = useState<'all' | 'tiang' | 'pohon'>('all');
   const [historySearch, setHistorySearch] = useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
+  const [editingHistoryId, setEditingHistoryId] = useState<string | null>(null);
+  const [editHistoryFileName, setEditHistoryFileName] = useState<string>('');
+  const [editHistoryNotes, setEditHistoryNotes] = useState<string>('');
+  const [isSavingHistory, setIsSavingHistory] = useState(false);
+
+  const hasActiveMaster = !isMasterCleared && Boolean(masterName && masterName.trim());
+
+  const scrollToUploadMaster = () => {
+    setUploadTarget('tiang');
+    uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const handleFileChange = async (file: File) => {
     setErrorMsg(null);
@@ -289,35 +327,221 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Card 1: Muat Master Data */}
-          {onRestoreMasterData && (
-            <div className="bg-white dark:bg-slate-900/90 border border-emerald-200 dark:border-emerald-500/30 hover:border-emerald-400 dark:hover:border-emerald-500/60 rounded-2xl p-5 shadow-lg flex flex-col justify-between transition-all group">
+          {/* Card 1: Master Data Utama (Muat, Ubah, Hapus, Pulihkan) */}
+          {(onRestoreMasterData || onUpdateMasterData || onDeleteMasterData) && (
+            <div className={`bg-white dark:bg-slate-900/90 border rounded-2xl p-5 shadow-lg flex flex-col justify-between transition-all group ${
+              hasActiveMaster
+                ? 'border-emerald-200 dark:border-emerald-500/30 hover:border-emerald-400 dark:hover:border-emerald-500/60'
+                : 'border-rose-200 dark:border-rose-500/30 hover:border-rose-400 dark:hover:border-rose-500/50'
+            }`}>
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+                <div className="flex items-center justify-between gap-2">
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold ${
+                    hasActiveMaster
+                      ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  }`}>
                     <ShieldCheck className="w-4 h-4" />
                   </div>
-                  <span className="bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-500/30">
-                    Master Data Utama
+                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                    hasActiveMaster
+                      ? 'bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/30'
+                      : 'bg-rose-500/15 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-500/30'
+                  }`}>
+                    {hasActiveMaster ? 'Master Data Utama' : 'Master Data Kosong'}
                   </span>
                 </div>
                 <div>
-                  <h4 className="text-sm font-black text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-                    Muat Master: {masterName}
+                  <h4 className={`text-sm font-black transition-colors ${
+                    hasActiveMaster
+                      ? 'text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}>
+                    {hasActiveMaster ? masterName : 'Belum Ada Master Data Aktif'}
                   </h4>
                   <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                    Pulihkan dan muat seluruh master tiang resmi PLN ULP Baguala ({totalMasterPoles.toLocaleString()} titik tiang) langsung ke peta GIS.
+                    {hasActiveMaster ? (
+                      <>
+                        Menampilkan <b>{totalMasterPoles.toLocaleString('id-ID')}</b> titik tiang
+                        {totalMasterSpans > 0 ? <> &amp; <b>{totalMasterSpans.toLocaleString('id-ID')}</b> bentangan kabel</> : null} aktif pada Peta GIS.
+                        {masterNotes ? <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{masterNotes}</span> : null}
+                      </>
+                    ) : (
+                      'Master data telah dihapus dari dashboard. Pulihkan data bawaan PLN ULP Baguala (TITIK TIANG BGL.kml) atau unggah file .KMZ / .KML baru.'
+                    )}
                   </p>
                 </div>
               </div>
-              <button
-                onClick={onRestoreMasterData}
-                className="w-full mt-4 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold px-4 py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer btn-tactile"
-                title={`Kembalikan peta ke master data ${masterName}`}
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>Muat Master: {masterName}</span>
-              </button>
+
+              {/* Inline Edit Master Form */}
+              {isEditingMaster && hasActiveMaster && onUpdateMasterData && (
+                <div className="mt-4 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/80 border border-amber-300 dark:border-amber-500/40 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black text-amber-700 dark:text-amber-300">
+                      Ubah Identitas Master Data
+                    </span>
+                    <button
+                      type="button"
+                      onClick={scrollToUploadMaster}
+                      className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      Ganti File .KMZ/.KML
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={editMasterName}
+                      onChange={(e) => setEditMasterName(e.target.value)}
+                      placeholder="Nama Master Data (misal: TITIK TIANG BGL.kml)"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                    />
+                    <input
+                      type="text"
+                      value={editMasterNotes}
+                      onChange={(e) => setEditMasterNotes(e.target.value)}
+                      placeholder="Catatan / keterangan master data (opsional)"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingMaster(false)}
+                      disabled={isSavingMaster}
+                      className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingMaster || !editMasterName.trim()}
+                      onClick={async () => {
+                        if (!editMasterName.trim()) return;
+                        setIsSavingMaster(true);
+                        try {
+                          await onUpdateMasterData(editMasterName, editMasterNotes);
+                          setIsEditingMaster(false);
+                        } finally {
+                          setIsSavingMaster(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg text-[11px] font-black bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isSavingMaster ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Delete Master Confirmation */}
+              {confirmDeleteMaster && hasActiveMaster && onDeleteMasterData && (
+                <div className="mt-4 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-500/40 space-y-2.5">
+                  <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300 leading-snug">
+                    Hapus master data <b>{masterName}</b> beserta seluruh tiang &amp; kabel aktif dari dashboard?
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteMaster(false)}
+                      disabled={isDeletingMaster}
+                      className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeletingMaster}
+                      onClick={async () => {
+                        setIsDeletingMaster(true);
+                        try {
+                          await onDeleteMasterData();
+                        } finally {
+                          setIsDeletingMaster(false);
+                          setConfirmDeleteMaster(false);
+                          setIsEditingMaster(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg text-[11px] font-black bg-rose-600 hover:bg-rose-500 text-white shadow-sm cursor-pointer disabled:opacity-60"
+                    >
+                      {isDeletingMaster ? 'Menghapus...' : 'Ya, Hapus Master'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Card Action Buttons */}
+              {!isEditingMaster && !confirmDeleteMaster && (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {hasActiveMaster ? (
+                    <>
+                      {onRestoreMasterData && (
+                        <button
+                          type="button"
+                          onClick={onRestoreMasterData}
+                          className="flex-1 min-w-[160px] bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer btn-tactile"
+                          title={`Muat ulang master data ${masterName}`}
+                        >
+                          <ShieldCheck className="w-4 h-4 shrink-0" />
+                          <span className="truncate">Muat Master: {masterName}</span>
+                        </button>
+                      )}
+                      {onUpdateMasterData && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditMasterName(masterName);
+                            setEditMasterNotes(masterNotes || '');
+                            setConfirmDeleteMaster(false);
+                            setIsEditingMaster(true);
+                          }}
+                          className="px-3 py-2.5 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-500/35 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                          title="Ubah nama, catatan, atau ganti file Master Data"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Ubah</span>
+                        </button>
+                      )}
+                      {onDeleteMasterData && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditingMaster(false);
+                            setConfirmDeleteMaster(true);
+                          }}
+                          className="px-3 py-2.5 rounded-xl text-xs font-bold bg-rose-500/12 hover:bg-rose-500/22 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/35 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                          title="Hapus Master Data dari dashboard"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {onRestoreMasterData && (
+                        <button
+                          type="button"
+                          onClick={onRestoreMasterData}
+                          className="flex-1 min-w-[180px] bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer btn-tactile"
+                        >
+                          <RotateCcw className="w-4 h-4 shrink-0" />
+                          <span>Pulihkan Master Default</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={scrollToUploadMaster}
+                        className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-500/35 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Unggah Master Baru</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -354,7 +578,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
       </div>
 
       {/* Upload Box Section */}
-      <div className="space-y-3">
+      <div ref={uploadSectionRef} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-2">
             <span>Unggah File Baru dari Komputer</span>
@@ -950,21 +1174,31 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
             {filteredHistory.map((item) => {
               const isTree = item.targetType === 'pohon';
+              const isMasterItem = item.importMode === 'master';
+              const isGabungTiangItem = item.targetType === 'tiang' && item.importMode === 'gabung';
+              const isActiveMasterItem = isMasterItem && hasActiveMaster;
               const isConfirming = confirmDeleteId === item.id;
               const isDeleting = deletingHistoryId === item.id;
+              const isEditingThis = editingHistoryId === item.id;
               return (
                 <div
                   key={item.id}
-                  className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-xl p-3.5 sm:p-4 transition-all space-y-2.5"
+                  className={`border rounded-xl p-3.5 sm:p-4 transition-all space-y-2.5 ${
+                    isActiveMasterItem
+                      ? 'bg-emerald-500/5 dark:bg-emerald-950/20 border-emerald-300/70 dark:border-emerald-500/35'
+                      : 'bg-slate-50 dark:bg-slate-950/80 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="flex items-start gap-3 min-w-0">
                       <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                         isTree
                           ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25'
-                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
+                          : isMasterItem
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
                       }`}>
-                        {isTree ? <TreePine className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
+                        {isTree ? <TreePine className="w-4 h-4" /> : isMasterItem ? <ShieldCheck className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -978,13 +1212,22 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           }`}>
                             {isTree ? 'Titik Lokasi Pohon' : 'Titik Lokasi Tiang'}
                           </span>
-                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            isMasterItem
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}>
                             {item.importMode === 'master'
                               ? 'Master Data'
                               : item.importMode === 'pohon'
                                 ? 'Peta Pohon ROW'
                                 : 'Gabung Data'}
                           </span>
+                          {isActiveMasterItem && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-600 text-white">
+                              Aktif
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
@@ -1000,6 +1243,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           ) : null}
                           {item.fileSizeBytes ? <span>• {formatFileSize(item.fileSizeBytes)}</span> : null}
                           {item.feederSummary ? <span className="truncate max-w-[260px]">• {item.feederSummary}</span> : null}
+                          {item.notes ? <span className="truncate max-w-[260px] italic">• {item.notes}</span> : null}
                         </div>
                       </div>
                     </div>
@@ -1026,12 +1270,39 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           <span>Form Pohon</span>
                         </button>
                       )}
+                      {onUpdateUploadHistory && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditingThis) {
+                              setEditingHistoryId(null);
+                            } else {
+                              setConfirmDeleteId(null);
+                              setEditingHistoryId(item.id);
+                              setEditHistoryFileName(item.fileName);
+                              setEditHistoryNotes(item.notes || '');
+                            }
+                          }}
+                          title="Ubah Nama / Catatan File"
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition-all cursor-pointer active:scale-95 ${
+                            isEditingThis
+                              ? 'bg-amber-500 text-slate-950 border-amber-400'
+                              : 'bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-500/30'
+                          }`}
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Ubah</span>
+                        </button>
+                      )}
                       {onDeleteUploadHistory && (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(isConfirming ? null : item.id)}
+                          onClick={() => {
+                            setEditingHistoryId(null);
+                            setConfirmDeleteId(isConfirming ? null : item.id);
+                          }}
                           disabled={isDeleting}
-                          title="Hapus Riwayat"
+                          title={isActiveMasterItem ? 'Hapus Master Data & Riwayat' : 'Hapus File & Datanya dari Dashboard'}
                           className={`p-1.5 rounded-lg border transition-all cursor-pointer active:scale-95 ${
                             isConfirming
                               ? 'bg-rose-500/25 text-rose-600 dark:text-rose-300 border-rose-500/50'
@@ -1058,13 +1329,83 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                     </span>
                   </div>
 
+                  {/* Inline Edit Form */}
+                  {isEditingThis && onUpdateUploadHistory && (
+                    <div className="pt-2.5 border-t border-amber-500/25 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={editHistoryFileName}
+                          onChange={(e) => setEditHistoryFileName(e.target.value)}
+                          placeholder="Nama file..."
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                        />
+                        <input
+                          type="text"
+                          value={editHistoryNotes}
+                          onChange={(e) => setEditHistoryNotes(e.target.value)}
+                          placeholder="Catatan / keterangan (opsional)"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {isMasterItem && (
+                          <button
+                            type="button"
+                            onClick={scrollToUploadMaster}
+                            className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            Ganti dengan file Master .KMZ / .KML baru
+                          </button>
+                        )}
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => setEditingHistoryId(null)}
+                            disabled={isSavingHistory}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingHistory || !editHistoryFileName.trim()}
+                            onClick={async () => {
+                              if (!editHistoryFileName.trim()) return;
+                              setIsSavingHistory(true);
+                              try {
+                                await onUpdateUploadHistory(item.id, {
+                                  fileName: editHistoryFileName,
+                                  notes: editHistoryNotes
+                                });
+                                setEditingHistoryId(null);
+                              } finally {
+                                setIsSavingHistory(false);
+                              }
+                            }}
+                            className="px-3 py-1 rounded-lg text-[11px] font-black bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>{isSavingHistory ? 'Menyimpan...' : 'Simpan'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Inline Delete Confirmation */}
                   {isConfirming && onDeleteUploadHistory && (
-                    <div className="pt-2 border-t border-rose-500/25 flex items-center justify-between gap-2">
+                    <div className="pt-2 border-t border-rose-500/25 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-rose-600 dark:text-rose-300">
-                        Hapus catatan riwayat file ini?
+                        {isActiveMasterItem
+                          ? `Hapus master data "${item.fileName}"? Data titik tiang & kabel aktif di dashboard juga akan dihapus.`
+                          : isTree
+                            ? `Hapus file "${item.fileName}" beserta ${item.pointsCount.toLocaleString('id-ID')} titik pohonnya dari peta & form dashboard?`
+                            : isGabungTiangItem
+                              ? `Hapus file "${item.fileName}" beserta seluruh titik tiang & kabel hasil gabungannya dari dashboard?`
+                              : 'Hapus file ini beserta data terkaitnya?'}
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 ml-auto">
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
@@ -1078,7 +1419,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           onClick={async () => {
                             setDeletingHistoryId(item.id);
                             try {
-                              await onDeleteUploadHistory(item.id);
+                              await onDeleteUploadHistory(item.id, isActiveMasterItem);
                             } finally {
                               setDeletingHistoryId(null);
                               setConfirmDeleteId(null);
@@ -1087,7 +1428,11 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           disabled={isDeleting}
                           className="px-3 py-1 rounded-lg text-[11px] font-black bg-rose-600 hover:bg-rose-500 text-white shadow-sm transition-colors cursor-pointer disabled:opacity-60"
                         >
-                          {isDeleting ? 'Menghapus...' : 'Ya, Hapus'}
+                          {isDeleting
+                            ? 'Menghapus...'
+                            : isActiveMasterItem
+                              ? 'Ya, Hapus Master & Riwayat'
+                              : 'Ya, Hapus Data & Riwayat'}
                         </button>
                       </div>
                     </div>

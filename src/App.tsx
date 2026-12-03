@@ -22,14 +22,17 @@ import {
   savePoleToCloud,
   savePolesBatchToCloud,
   deletePoleFromCloud,
+  deletePolesBatchFromCloud,
   saveSpanToCloud,
   saveSpansBatchToCloud,
   deleteSpanFromCloud,
+  deleteSpansBatchFromCloud,
   saveSpkToCloud,
   deleteSpkFromCloud,
   saveRowTreeToCloud,
   saveRowTreesBatchToCloud,
   deleteRowTreeFromCloud,
+  deleteRowTreesBatchFromCloud,
   saveKmzUploadHistoryToCloud,
   deleteKmzUploadHistoryFromCloud,
   saveAppStateToCloud,
@@ -247,6 +250,25 @@ export default function App() {
   const DELETED_SPANS_STORAGE_KEY = 'grow_deleted_span_ids_cache';
   const LOCAL_POLES_STORAGE_KEY = 'grow_local_poles_cache';
   const DELETED_POLES_STORAGE_KEY = 'grow_deleted_pole_ids_cache';
+  const MASTER_NAME_STORAGE_KEY = 'grow_master_name_cache';
+  const MASTER_NOTES_STORAGE_KEY = 'grow_master_notes_cache';
+  const MASTER_CLEARED_STORAGE_KEY = 'grow_master_cleared_cache';
+  const MASTER_CLEARED_AT_STORAGE_KEY = 'grow_master_cleared_at_cache';
+  const MASTER_UPDATED_AT_STORAGE_KEY = 'grow_master_updated_at_cache';
+  const DELETED_HISTORY_IDS_STORAGE_KEY = 'grow_deleted_history_ids_cache';
+  const DELETED_ROW_TREES_STORAGE_KEY = 'grow_deleted_row_tree_ids_cache';
+  const HISTORY_LINKED_ITEMS_STORAGE_KEY = 'grow_history_linked_items_cache';
+  const MASTER_HISTORY_ID = 'MASTER-DATA-UTAMA';
+  const DEFAULT_MASTER_NAME = 'TITIK TIANG BGL.kml';
+  const DEFAULT_MASTER_NOTES = 'Data Master Resmi PLN ULP Baguala (Google Earth Pro)';
+
+  type HistoryLinkedItemsRecord = {
+    treeIds?: string[];
+    poleIds?: string[];
+    spanIds?: string[];
+    originalFileName?: string;
+    uploadedAt?: string;
+  };
 
   const readJsonCache = <T,>(key: string, fallback: T): T => {
     try {
@@ -263,6 +285,46 @@ export default function App() {
       localStorage.setItem(key, JSON.stringify(value));
     } catch {}
   };
+
+  const initialMasterCleared = useMemo(() => {
+    try {
+      return localStorage.getItem(MASTER_CLEARED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const initialMasterName = useMemo(() => {
+    try {
+      const stored = localStorage.getItem(MASTER_NAME_STORAGE_KEY);
+      if (stored !== null) return stored;
+    } catch {}
+    return initialMasterCleared ? '' : DEFAULT_MASTER_NAME;
+  }, [initialMasterCleared]);
+
+  const initialMasterNotes = useMemo(() => {
+    try {
+      const stored = localStorage.getItem(MASTER_NOTES_STORAGE_KEY);
+      if (stored !== null) return stored;
+    } catch {}
+    return initialMasterCleared ? '' : DEFAULT_MASTER_NOTES;
+  }, [initialMasterCleared]);
+
+  const initialMasterClearedAt = useMemo(() => {
+    try {
+      return localStorage.getItem(MASTER_CLEARED_AT_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  }, []);
+
+  const initialMasterUpdatedAt = useMemo(() => {
+    try {
+      return localStorage.getItem(MASTER_UPDATED_AT_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  }, []);
 
   // Synchronization refs hydrated from localStorage so edits/deletes survive refresh & logout even offline/over quota
   const initialLocalPoles = useMemo(() => {
@@ -281,9 +343,21 @@ export default function App() {
     const list = readJsonCache<string[]>(DELETED_SPANS_STORAGE_KEY, []);
     return new Set(Array.isArray(list) ? list.filter(Boolean) : []);
   }, []);
+  const initialDeletedHistoryIds = useMemo(() => {
+    const list = readJsonCache<string[]>(DELETED_HISTORY_IDS_STORAGE_KEY, []);
+    return new Set(Array.isArray(list) ? list.filter(Boolean) : []);
+  }, []);
+  const initialDeletedRowTreeIds = useMemo(() => {
+    const list = readJsonCache<string[]>(DELETED_ROW_TREES_STORAGE_KEY, []);
+    return new Set(Array.isArray(list) ? list.filter(Boolean) : []);
+  }, []);
+  const initialHistoryLinkedItems = useMemo(() => {
+    const obj = readJsonCache<Record<string, HistoryLinkedItemsRecord>>(HISTORY_LINKED_ITEMS_STORAGE_KEY, {});
+    return obj && typeof obj === 'object' ? obj : {};
+  }, []);
 
-  const basePolesRef = useRef<PoleData[]>(INITIAL_POLES);
-  const baseSpansRef = useRef<CableSpan[]>(INITIAL_SPANS);
+  const basePolesRef = useRef<PoleData[]>(initialMasterCleared ? [] : INITIAL_POLES);
+  const baseSpansRef = useRef<CableSpan[]>(initialMasterCleared ? [] : INITIAL_SPANS);
   const cloudPolesRef = useRef<PoleData[]>([]);
   const cloudSpansRef = useRef<CableSpan[]>([]);
   const localPolesRef = useRef<PoleData[]>(initialLocalPoles);
@@ -292,12 +366,94 @@ export default function App() {
   const localDeletedSpanIdsRef = useRef<Set<string>>(new Set(initialDeletedSpanIds));
   const deletedPoleIdsRef = useRef<Set<string>>(new Set(initialDeletedPoleIds));
   const deletedSpanIdsRef = useRef<Set<string>>(new Set(initialDeletedSpanIds));
+  const deletedHistoryIdsRef = useRef<Set<string>>(new Set(initialDeletedHistoryIds));
+  const deletedRowTreeIdsRef = useRef<Set<string>>(new Set(initialDeletedRowTreeIds));
+  const historyLinkedItemsRef = useRef<Record<string, HistoryLinkedItemsRecord>>(initialHistoryLinkedItems);
+  const masterClearedRef = useRef<boolean>(initialMasterCleared);
+  const masterClearedAtRef = useRef<string>(initialMasterClearedAt);
+  const masterUpdatedAtRef = useRef<string>(initialMasterUpdatedAt);
+  const masterNameRef = useRef<string>(initialMasterName);
+  const masterNotesRef = useRef<string>(initialMasterNotes);
+
+  const buildMasterHistoryRecord = useCallback(
+    (
+      fileName: string,
+      polesList: PoleData[],
+      spansList: CableSpan[],
+      notes?: string,
+      existingRecord?: KmzUploadHistoryRecord
+    ): KmzUploadHistoryRecord => {
+      const uniqueFeeders = Array.from(new Set(polesList.map((p) => p.feeder).filter(Boolean)));
+      const photosCount = polesList.reduce(
+        (sum, p) => sum + (Array.isArray(p.photos) && p.photos.length > 0 ? p.photos.length : p.photoUrl ? 1 : 0),
+        0
+      );
+      return {
+        id: existingRecord?.id || MASTER_HISTORY_ID,
+        fileName: fileName || DEFAULT_MASTER_NAME,
+        fileSizeBytes: existingRecord?.fileSizeBytes,
+        targetType: 'tiang',
+        importMode: 'master',
+        pointsCount: polesList.length,
+        spansCount: spansList.length,
+        photosCount,
+        feederSummary:
+          uniqueFeeders.length > 0
+            ? uniqueFeeders.slice(0, 4).join(', ') +
+              (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : '')
+            : existingRecord?.feederSummary,
+        uploadedByUserId: existingRecord?.uploadedByUserId || currentUser?.userId || '9925045ZY',
+        uploadedByName: existingRecord?.uploadedByName || currentUser?.name || 'PLN ULP Baguala (Master)',
+        uploadedAt: existingRecord?.uploadedAt || '2026-11-17T09:37:55.101Z',
+        notes: notes !== undefined ? notes : existingRecord?.notes ?? DEFAULT_MASTER_NOTES
+      };
+    },
+    [currentUser?.name, currentUser?.userId]
+  );
+
+  const mergeHistoryWithActiveMaster = useCallback(
+    (
+      rawList: KmzUploadHistoryRecord[],
+      activeMasterName: string,
+      cleared: boolean,
+      polesList: PoleData[],
+      spansList: CableSpan[],
+      notes?: string
+    ): KmzUploadHistoryRecord[] => {
+      const filtered = rawList.filter((item) => {
+        if (!item?.id) return false;
+        if (deletedHistoryIdsRef.current.has(item.id)) return false;
+        if (cleared && item.importMode === 'master') return false;
+        return true;
+      });
+
+      if (!cleared && activeMasterName && polesList.length > 0) {
+        const hasMaster = filtered.some((item) => item.importMode === 'master');
+        if (!hasMaster && !deletedHistoryIdsRef.current.has(MASTER_HISTORY_ID)) {
+          const seeded = buildMasterHistoryRecord(activeMasterName, polesList, spansList, notes);
+          return [...filtered, seeded].sort((a, b) =>
+            (b.uploadedAt || '').localeCompare(a.uploadedAt || '')
+          );
+        }
+        return filtered
+          .map((item) =>
+            item.id === MASTER_HISTORY_ID
+              ? buildMasterHistoryRecord(activeMasterName, polesList, spansList, notes, item)
+              : item
+          )
+          .sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+      }
+
+      return filtered.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+    },
+    [buildMasterHistoryRecord]
+  );
 
   const [poles, setPoles] = useState<PoleData[]>(() =>
-    mergePolesWithCloud(INITIAL_POLES, initialLocalPoles, initialDeletedPoleIds)
+    mergePolesWithCloud(initialMasterCleared ? [] : INITIAL_POLES, initialLocalPoles, initialDeletedPoleIds)
   );
   const [spans, setSpans] = useState<CableSpan[]>(() =>
-    mergeSpansWithCloud(INITIAL_SPANS, initialLocalSpans, initialDeletedSpanIds)
+    mergeSpansWithCloud(initialMasterCleared ? [] : INITIAL_SPANS, initialLocalSpans, initialDeletedSpanIds)
   );
   const [spks, setSpks] = useState<MaintenanceWorkOrder[]>(() => {
     try {
@@ -314,24 +470,32 @@ export default function App() {
       const cached = localStorage.getItem('grow_row_trees_cache');
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((t) => t?.id && !initialDeletedRowTreeIds.has(t.id));
+        }
       }
     } catch {}
     return [];
   });
   const [kmzUploadHistory, setKmzUploadHistory] = useState<KmzUploadHistoryRecord[]>(() => {
-    try {
-      const cached = localStorage.getItem('grow_kmz_upload_history_cache');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
+    const cached = readJsonCache<KmzUploadHistoryRecord[]>('grow_kmz_upload_history_cache', []);
+    const baseList = Array.isArray(cached) ? cached : [];
+    const next = mergeHistoryWithActiveMaster(
+      baseList,
+      initialMasterName,
+      initialMasterCleared,
+      initialMasterCleared ? [] : INITIAL_POLES,
+      initialMasterCleared ? [] : INITIAL_SPANS,
+      initialMasterNotes
+    );
+    writeJsonCache('grow_kmz_upload_history_cache', next);
+    return next;
   });
   const [focusedTree, setFocusedTree] = useState<RowTreeInspection | null>(null);
   const [editingTreeId, setEditingTreeId] = useState<string | null>(null);
-  const [masterName, setMasterName] = useState<string>('TITIK TIANG BGL.kml');
+  const [masterName, setMasterName] = useState<string>(initialMasterName);
+  const [masterNotes, setMasterNotes] = useState<string>(initialMasterNotes);
+  const [isMasterCleared, setIsMasterCleared] = useState<boolean>(initialMasterCleared);
   const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(true);
   const [systemMeta, setSystemMeta] = useState<SystemMetaState | null>(null);
 
@@ -483,12 +647,27 @@ export default function App() {
   const [newPoleClearance, setNewPoleClearance] = useState(5);
 
   const getCombinedPolesOverlay = useCallback((): PoleData[] => {
-    return [...cloudPolesRef.current, ...localPolesRef.current];
+    const combined = [...cloudPolesRef.current, ...localPolesRef.current];
+    if (masterClearedRef.current && masterClearedAtRef.current) {
+      const clearedMs = Date.parse(masterClearedAtRef.current) || 0;
+      return combined.filter((p) => {
+        const uMs = p.updatedAt ? Date.parse(p.updatedAt) : 0;
+        return uMs > clearedMs;
+      });
+    }
+    return combined;
   }, []);
 
   const getCombinedSpansOverlay = useCallback((): CableSpan[] => {
     // Combine cloud and local spans ordered oldest -> newest by updatedAt so the newest mutation always wins in mergeSpansWithCloud
-    const combined = [...cloudSpansRef.current, ...localSpansRef.current];
+    let combined = [...cloudSpansRef.current, ...localSpansRef.current];
+    if (masterClearedRef.current && masterClearedAtRef.current) {
+      const clearedMs = Date.parse(masterClearedAtRef.current) || 0;
+      combined = combined.filter((s) => {
+        const uMs = s.updatedAt ? Date.parse(s.updatedAt) : 0;
+        return uMs > clearedMs;
+      });
+    }
     return combined.sort((a, b) => (a.updatedAt || '').localeCompare(b.updatedAt || ''));
   }, []);
 
@@ -506,14 +685,67 @@ export default function App() {
       const res = await fetch('/api/poles');
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data.poles) && data.poles.length > 0) {
-          basePolesRef.current = data.poles;
-        }
-        if (Array.isArray(data.spans)) {
-          baseSpansRef.current = data.spans;
+        if (data.masterCleared === true) {
+          masterClearedRef.current = true;
+          setIsMasterCleared(true);
+          masterNameRef.current = '';
+          setMasterName('');
+          masterNotesRef.current = '';
+          setMasterNotes('');
+          basePolesRef.current = [];
+          baseSpansRef.current = [];
+          try {
+            localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'true');
+            localStorage.setItem(MASTER_NAME_STORAGE_KEY, '');
+            localStorage.setItem(MASTER_NOTES_STORAGE_KEY, '');
+          } catch {}
+          setKmzUploadHistory((prev) => {
+            const next = mergeHistoryWithActiveMaster(prev, '', true, [], [], '');
+            writeJsonCache('grow_kmz_upload_history_cache', next);
+            return next;
+          });
+        } else {
+          masterClearedRef.current = false;
+          setIsMasterCleared(false);
+          try {
+            localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
+          } catch {}
+          if (Array.isArray(data.poles)) {
+            basePolesRef.current = data.poles;
+          }
+          if (Array.isArray(data.spans)) {
+            baseSpansRef.current = data.spans;
+          }
+          const resolvedMasterName =
+            typeof data.masterName === 'string' && data.masterName.trim()
+              ? data.masterName.trim()
+              : masterNameRef.current || DEFAULT_MASTER_NAME;
+          const resolvedMasterNotes =
+            typeof data.masterNotes === 'string' ? data.masterNotes : masterNotesRef.current;
+
+          masterNameRef.current = resolvedMasterName;
+          setMasterName(resolvedMasterName);
+          masterNotesRef.current = resolvedMasterNotes;
+          setMasterNotes(resolvedMasterNotes);
+          try {
+            localStorage.setItem(MASTER_NAME_STORAGE_KEY, resolvedMasterName);
+            localStorage.setItem(MASTER_NOTES_STORAGE_KEY, resolvedMasterNotes);
+          } catch {}
+
+          setKmzUploadHistory((prev) => {
+            const next = mergeHistoryWithActiveMaster(
+              prev,
+              resolvedMasterName,
+              false,
+              basePolesRef.current,
+              baseSpansRef.current,
+              resolvedMasterNotes
+            );
+            writeJsonCache('grow_kmz_upload_history_cache', next);
+            return next;
+          });
         }
         recomputeMergedState();
-        if (data.masterName) setMasterName(data.masterName);
       }
     } catch (err) {
       // Backend not running (e.g. static on Vercel), handled by bundled data, localStorage, & Firestore
@@ -594,6 +826,33 @@ export default function App() {
           }
           deletedSpanIdsRef.current = mergedDeletedSpans;
 
+          const localMasterUpdatedMs = masterUpdatedAtRef.current
+            ? Date.parse(masterUpdatedAtRef.current) || 0
+            : 0;
+          if (appState.masterName !== undefined && appUpdatedMs >= localMasterUpdatedMs) {
+            if (appState.masterName === '') {
+              masterClearedRef.current = true;
+              setIsMasterCleared(true);
+              masterNameRef.current = '';
+              setMasterName('');
+              basePolesRef.current = [];
+              baseSpansRef.current = [];
+              try {
+                localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'true');
+                localStorage.setItem(MASTER_NAME_STORAGE_KEY, '');
+              } catch {}
+            } else {
+              masterClearedRef.current = false;
+              setIsMasterCleared(false);
+              masterNameRef.current = appState.masterName;
+              setMasterName(appState.masterName);
+              try {
+                localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
+                localStorage.setItem(MASTER_NAME_STORAGE_KEY, appState.masterName);
+              } catch {}
+            }
+          }
+
           if (appState.feederColors) {
             try {
               const parsed = JSON.parse(appState.feederColors);
@@ -643,10 +902,20 @@ export default function App() {
     // 5. Subscribe to Real-Time ROW Tree Inspections (Form Peta Pohon)
     const unsubRowTrees = subscribeToRowTrees(
       (cloudTrees) => {
-        setRowTrees(cloudTrees || []);
-        try {
-          localStorage.setItem('grow_row_trees_cache', JSON.stringify(cloudTrees || []));
-        } catch {}
+        setRowTrees((prev) => {
+          const filteredCloud = (cloudTrees || []).filter(
+            (t) => t?.id && !deletedRowTreeIdsRef.current.has(t.id)
+          );
+          const cloudIds = new Set(filteredCloud.map((t) => t.id));
+          const localUnsynced = prev.filter(
+            (t) => t?.id && !deletedRowTreeIdsRef.current.has(t.id) && !cloudIds.has(t.id)
+          );
+          const merged = [...filteredCloud, ...localUnsynced];
+          try {
+            localStorage.setItem('grow_row_trees_cache', JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
       },
       () => {
         setIsCloudSyncing(false);
@@ -656,10 +925,21 @@ export default function App() {
     // 6. Subscribe to Real-Time KMZ/KML Upload History
     const unsubKmzHistory = subscribeToKmzUploadHistory(
       (cloudHistory) => {
-        setKmzUploadHistory(cloudHistory || []);
-        try {
-          localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(cloudHistory || []));
-        } catch {}
+        setKmzUploadHistory((prev) => {
+          const cloudIds = new Set((cloudHistory || []).map((c) => c.id));
+          const localOnly = prev.filter((item) => !cloudIds.has(item.id));
+          const combined = [...(cloudHistory || []), ...localOnly];
+          const next = mergeHistoryWithActiveMaster(
+            combined,
+            masterNameRef.current,
+            masterClearedRef.current,
+            basePolesRef.current,
+            baseSpansRef.current,
+            masterNotesRef.current
+          );
+          writeJsonCache('grow_kmz_upload_history_cache', next);
+          return next;
+        });
       },
       () => {
         setIsCloudSyncing(false);
@@ -677,6 +957,10 @@ export default function App() {
   }, []);
 
   const handleSaveRowTree = async (tree: RowTreeInspection) => {
+    if (tree.id && deletedRowTreeIdsRef.current.has(tree.id)) {
+      deletedRowTreeIdsRef.current.delete(tree.id);
+      writeJsonCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current));
+    }
     setRowTrees((prev) => {
       const exists = prev.some((t) => t.id === tree.id);
       const next = exists ? prev.map((t) => (t.id === tree.id ? tree : t)) : [tree, ...prev];
@@ -685,14 +969,18 @@ export default function App() {
       } catch {}
       return next;
     });
-    try {
-      await saveRowTreeToCloud(tree);
-    } catch (err) {
+    void saveRowTreeToCloud(tree).catch((err) => {
       console.error('Error saving ROW tree to Cloud Firestore:', err);
-    }
+    });
   };
 
   const handleDeleteRowTree = async (treeId: string) => {
+    if (treeId) {
+      deletedRowTreeIdsRef.current.add(treeId);
+      writeJsonCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current));
+    }
+    setFocusedTree((prev) => (prev?.id === treeId ? null : prev));
+    setEditingTreeId((prev) => (prev === treeId ? null : prev));
     setRowTrees((prev) => {
       const next = prev.filter((t) => t.id !== treeId);
       try {
@@ -700,16 +988,17 @@ export default function App() {
       } catch {}
       return next;
     });
-    try {
-      await deleteRowTreeFromCloud(treeId);
-    } catch (err) {
+    void deleteRowTreeFromCloud(treeId).catch((err) => {
       console.error('Error deleting ROW tree from Cloud Firestore:', err);
-    }
+    });
   };
 
   // Handlers with Two-Way Real-time Cloud Synchronization
-  const handleRestoreMasterData = async () => {
+  const handleRestoreMasterData = async (forceDefault: boolean = false) => {
     try {
+      const nowIso = new Date().toISOString();
+      const shouldResetDefault = forceDefault || masterClearedRef.current;
+
       deletedPoleIdsRef.current.clear();
       deletedSpanIdsRef.current.clear();
       localDeletedPoleIdsRef.current.clear();
@@ -721,22 +1010,81 @@ export default function App() {
       writeJsonCache(DELETED_POLES_STORAGE_KEY, []);
       writeJsonCache(DELETED_SPANS_STORAGE_KEY, []);
 
-      basePolesRef.current = [...INITIAL_POLES];
-      baseSpansRef.current = [...INITIAL_SPANS];
+      deletedHistoryIdsRef.current.delete(MASTER_HISTORY_ID);
+      writeJsonCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+
+      let restoredPoles = shouldResetDefault || basePolesRef.current.length === 0 ? [...INITIAL_POLES] : [...basePolesRef.current];
+      let restoredSpans = shouldResetDefault || baseSpansRef.current.length === 0 ? [...INITIAL_SPANS] : [...baseSpansRef.current];
+      let restoredName = shouldResetDefault ? DEFAULT_MASTER_NAME : masterNameRef.current || DEFAULT_MASTER_NAME;
+      let restoredNotes = shouldResetDefault ? DEFAULT_MASTER_NOTES : masterNotesRef.current || DEFAULT_MASTER_NOTES;
+
+      masterClearedRef.current = false;
+      setIsMasterCleared(false);
+      masterClearedAtRef.current = '';
+      masterUpdatedAtRef.current = nowIso;
+      masterNameRef.current = restoredName;
+      setMasterName(restoredName);
+      masterNotesRef.current = restoredNotes;
+      setMasterNotes(restoredNotes);
+
+      try {
+        localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
+        localStorage.setItem(MASTER_CLEARED_AT_STORAGE_KEY, '');
+        localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+        localStorage.setItem(MASTER_NAME_STORAGE_KEY, restoredName);
+        localStorage.setItem(MASTER_NOTES_STORAGE_KEY, restoredNotes);
+      } catch {}
+
+      basePolesRef.current = restoredPoles;
+      baseSpansRef.current = restoredSpans;
       cloudPolesRef.current = [];
       cloudSpansRef.current = [];
 
-      setPoles([...INITIAL_POLES]);
-      setSpans([...INITIAL_SPANS]);
+      setPoles(restoredPoles);
+      setSpans(restoredSpans);
       setSpks([]);
 
+      const masterHistoryRecord = buildMasterHistoryRecord(
+        restoredName,
+        restoredPoles,
+        restoredSpans,
+        restoredNotes
+      );
+
+      setKmzUploadHistory((prev) => {
+        const withoutOldMaster = prev.filter((item) => item.importMode !== 'master');
+        const next = [masterHistoryRecord, ...withoutOldMaster].sort((a, b) =>
+          (b.uploadedAt || '').localeCompare(a.uploadedAt || '')
+        );
+        writeJsonCache('grow_kmz_upload_history_cache', next);
+        return next;
+      });
+
       await Promise.allSettled([
-        fetch('/api/master/restore', { method: 'POST', keepalive: true }),
+        fetch('/api/master/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resetToDefault: shouldResetDefault }),
+          keepalive: true
+        })
+          .then(async (res) => {
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data.poles) && data.poles.length > 0) {
+                basePolesRef.current = data.poles;
+                baseSpansRef.current = Array.isArray(data.spans) ? data.spans : [];
+                recomputeMergedState();
+              }
+            }
+          })
+          .catch(() => {}),
         saveAppStateToCloud({
+          masterName: restoredName,
           deletedPoleIds: [],
           deletedSpanIds: []
-        }),
-        ensureAllGreenBaselineInCloud(true)
+        }).catch(() => {}),
+        saveKmzUploadHistoryToCloud(masterHistoryRecord).catch(() => {}),
+        ensureAllGreenBaselineInCloud(true).catch(() => {})
       ]);
 
       handleSelectTab('map');
@@ -745,7 +1093,157 @@ export default function App() {
     }
   };
 
+  const handleUpdateMasterData = async (newName: string, newNotes?: string) => {
+    const trimmedName = newName.trim();
+    if (!trimmedName) return;
+    const trimmedNotes = newNotes !== undefined ? newNotes.trim() : masterNotesRef.current;
+    const nowIso = new Date().toISOString();
+
+    masterClearedRef.current = false;
+    setIsMasterCleared(false);
+    masterUpdatedAtRef.current = nowIso;
+    masterNameRef.current = trimmedName;
+    setMasterName(trimmedName);
+    masterNotesRef.current = trimmedNotes;
+    setMasterNotes(trimmedNotes);
+
+    try {
+      localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
+      localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+      localStorage.setItem(MASTER_NAME_STORAGE_KEY, trimmedName);
+      localStorage.setItem(MASTER_NOTES_STORAGE_KEY, trimmedNotes);
+    } catch {}
+
+    let updatedMasterRecord: KmzUploadHistoryRecord | null = null;
+    setKmzUploadHistory((prev) => {
+      const existingMasterIdx = prev.findIndex((item) => item.importMode === 'master');
+      let next: KmzUploadHistoryRecord[];
+      if (existingMasterIdx !== -1) {
+        const updated = {
+          ...prev[existingMasterIdx],
+          fileName: trimmedName,
+          notes: trimmedNotes
+        };
+        updatedMasterRecord = updated;
+        next = prev.map((item, idx) => (idx === existingMasterIdx ? updated : item));
+      } else {
+        const created = buildMasterHistoryRecord(
+          trimmedName,
+          poles,
+          spans,
+          trimmedNotes
+        );
+        updatedMasterRecord = created;
+        deletedHistoryIdsRef.current.delete(created.id);
+        writeJsonCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+        next = [created, ...prev];
+      }
+      writeJsonCache('grow_kmz_upload_history_cache', next);
+      return next;
+    });
+
+    await Promise.allSettled([
+      fetch('/api/master', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ masterName: trimmedName, masterNotes: trimmedNotes }),
+        keepalive: true
+      }).catch(() => {}),
+      saveAppStateToCloud({
+        masterName: trimmedName
+      }).catch(() => {}),
+      updatedMasterRecord
+        ? saveKmzUploadHistoryToCloud(updatedMasterRecord).catch(() => {})
+        : Promise.resolve()
+    ]);
+  };
+
+  const handleDeleteMasterData = async () => {
+    const nowIso = new Date().toISOString();
+    const knownCloudPoleIds = cloudPolesRef.current.map((p) => p.id).filter(Boolean);
+    const knownCloudSpanIds = cloudSpansRef.current.map((s) => s.id).filter(Boolean);
+
+    masterClearedRef.current = true;
+    setIsMasterCleared(true);
+    masterClearedAtRef.current = nowIso;
+    masterUpdatedAtRef.current = nowIso;
+    masterNameRef.current = '';
+    setMasterName('');
+    masterNotesRef.current = '';
+    setMasterNotes('');
+
+    basePolesRef.current = [];
+    baseSpansRef.current = [];
+    cloudPolesRef.current = [];
+    cloudSpansRef.current = [];
+    localPolesRef.current = [];
+    localSpansRef.current = [];
+    deletedPoleIdsRef.current.clear();
+    deletedSpanIdsRef.current.clear();
+    localDeletedPoleIdsRef.current.clear();
+    localDeletedSpanIdsRef.current.clear();
+
+    try {
+      localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'true');
+      localStorage.setItem(MASTER_CLEARED_AT_STORAGE_KEY, nowIso);
+      localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+      localStorage.setItem(MASTER_NAME_STORAGE_KEY, '');
+      localStorage.setItem(MASTER_NOTES_STORAGE_KEY, '');
+    } catch {}
+    writeJsonCache(LOCAL_POLES_STORAGE_KEY, []);
+    writeJsonCache(LOCAL_SPANS_STORAGE_KEY, []);
+    writeJsonCache(DELETED_POLES_STORAGE_KEY, []);
+    writeJsonCache(DELETED_SPANS_STORAGE_KEY, []);
+
+    setInspectingPole(null);
+    setPoles([]);
+    setSpans([]);
+
+    const masterHistoryIds: string[] = [MASTER_HISTORY_ID];
+    setKmzUploadHistory((prev) => {
+      for (const item of prev) {
+        if (item.importMode === 'master') {
+          masterHistoryIds.push(item.id);
+        }
+      }
+      for (const id of masterHistoryIds) {
+        deletedHistoryIdsRef.current.add(id);
+        delete historyLinkedItemsRef.current[id];
+      }
+      writeJsonCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+      writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+      const next = prev.filter((item) => item.importMode !== 'master');
+      writeJsonCache('grow_kmz_upload_history_cache', next);
+      return next;
+    });
+
+    // Wait briefly only for fast localhost Express server persistence; run cloud deletes asynchronously
+    await Promise.race([
+      fetch('/api/master', {
+        method: 'DELETE',
+        keepalive: true
+      }).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 400))
+    ]);
+
+    void Promise.allSettled([
+      saveAppStateToCloud({
+        masterName: '',
+        deletedPoleIds: [],
+        deletedSpanIds: []
+      }).catch(() => {}),
+      deletePolesBatchFromCloud(knownCloudPoleIds).catch(() => {}),
+      deleteSpansBatchFromCloud(knownCloudSpanIds).catch(() => {}),
+      ...Array.from(new Set(masterHistoryIds)).map((id) =>
+        deleteKmzUploadHistoryFromCloud(id).catch(() => {})
+      )
+    ]);
+  };
+
   const recordKmzUploadHistory = useCallback(async (record: KmzUploadHistoryRecord) => {
+    deletedHistoryIdsRef.current.delete(record.id);
+    writeJsonCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+
     setKmzUploadHistory((prev) => {
       const next = [record, ...prev.filter((r) => r.id !== record.id)];
       try {
@@ -760,19 +1258,303 @@ export default function App() {
     }
   }, []);
 
-  const handleDeleteKmzUploadHistory = async (historyId: string) => {
+  const handleUpdateKmzUploadHistory = async (
+    historyId: string,
+    updates: { fileName: string; notes?: string }
+  ) => {
+    const trimmedFileName = updates.fileName.trim();
+    if (!trimmedFileName) return;
+    const trimmedNotes = updates.notes !== undefined ? updates.notes.trim() : undefined;
+
+    const targetItem = kmzUploadHistory.find((r) => r.id === historyId);
+    if (!targetItem) return;
+
+    if (targetItem.importMode === 'master' && !masterClearedRef.current) {
+      await handleUpdateMasterData(trimmedFileName, trimmedNotes);
+      return;
+    }
+
+    const existingLinked = historyLinkedItemsRef.current[historyId] || {};
+    if (!existingLinked.originalFileName) {
+      historyLinkedItemsRef.current = {
+        ...historyLinkedItemsRef.current,
+        [historyId]: {
+          ...existingLinked,
+          originalFileName: targetItem.fileName,
+          uploadedAt: existingLinked.uploadedAt || targetItem.uploadedAt
+        }
+      };
+      writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+    }
+
+    const updatedRecord: KmzUploadHistoryRecord = {
+      ...targetItem,
+      fileName: trimmedFileName,
+      notes: trimmedNotes !== undefined ? trimmedNotes : targetItem.notes
+    };
+
     setKmzUploadHistory((prev) => {
-      const next = prev.filter((r) => r.id !== historyId);
-      try {
-        localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(next));
-      } catch {}
+      const next = prev.map((r) => (r.id === historyId ? updatedRecord : r));
+      writeJsonCache('grow_kmz_upload_history_cache', next);
       return next;
     });
-    try {
-      await deleteKmzUploadHistoryFromCloud(historyId);
-    } catch (err) {
-      console.error('Error deleting KMZ upload history from Cloud Firestore:', err);
+
+    void saveKmzUploadHistoryToCloud(updatedRecord).catch((err) => {
+      console.error('Error updating KMZ upload history in Cloud Firestore:', err);
+    });
+  };
+
+  const handleDeleteKmzUploadHistory = async (historyId: string, deleteMasterToo?: boolean) => {
+    const targetItem = kmzUploadHistory.find((r) => r.id === historyId);
+    if (deleteMasterToo || (targetItem?.importMode === 'master' && !masterClearedRef.current)) {
+      await handleDeleteMasterData();
+      return;
     }
+
+    const linked = historyLinkedItemsRef.current[historyId];
+    const candidateNames = Array.from(
+      new Set(
+        [targetItem?.fileName, linked?.originalFileName]
+          .filter((n): n is string => Boolean(n && n.trim()))
+          .map((n) => n.trim().toLowerCase())
+      )
+    );
+
+    // 1. Immediately remove history entry from state & persistent deleted history ledger
+    deletedHistoryIdsRef.current.add(historyId);
+    writeJsonCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+
+    setKmzUploadHistory((prev) => {
+      const next = prev.filter((r) => r.id !== historyId);
+      writeJsonCache('grow_kmz_upload_history_cache', next);
+      return next;
+    });
+
+    // 2. If deleting a Pohon ROW file, immediately remove all imported ROW trees belonging to that file
+    if (targetItem?.targetType === 'pohon') {
+      const linkedTreeIdSet = new Set(linked?.treeIds || []);
+      const uploadedMs = targetItem.uploadedAt ? Date.parse(targetItem.uploadedAt) : NaN;
+      const feederSummary = targetItem.feederSummary || '';
+      const feederTokens = feederSummary
+        .split(',')
+        .map((f) => f.replace(/\(\+\d+.*\)/g, '').trim().toLowerCase())
+        .filter(Boolean);
+      const hasTruncatedFeederSummary = /\+\d+\s+lainnya/i.test(feederSummary);
+
+      const matchedTreeIds: string[] = [];
+      setRowTrees((prev) => {
+        const next = prev.filter((t) => {
+          if (!t?.id) return false;
+          if (linkedTreeIdSet.has(t.id)) {
+            matchedTreeIds.push(t.id);
+            return false;
+          }
+          const catatanLower = (t.catatan || '').toLowerCase();
+          const matchesFileNameInNotes = candidateNames.some(
+            (nameLower) =>
+              catatanLower.includes(`file: ${nameLower}`) ||
+              catatanLower.includes(`diimpor dari ${nameLower}`) ||
+              catatanLower.includes(nameLower)
+          );
+          if (matchesFileNameInNotes) {
+            matchedTreeIds.push(t.id);
+            return false;
+          }
+
+          // Fallback matching for older uploaded KMZ files whose notes might have been truncated/edited
+          const kmzTsMatch = /^TREE-KMZ-(\d+)-/.exec(t.id);
+          const treeMs = kmzTsMatch ? Number(kmzTsMatch[1]) : Date.parse(t.createdAt || t.waktu || '');
+          const hasDifferentExplicitFile = /(?:file:|diimpor dari)\s+[^\n·]+\.(?:kmz|kml)/i.test(
+            t.catatan || ''
+          );
+          const feederMatches =
+            hasTruncatedFeederSummary ||
+            feederTokens.length === 0 ||
+            feederTokens.some((ft) => (t.penyulang || '').toLowerCase().includes(ft));
+          const matchesFallbackTime =
+            !hasDifferentExplicitFile &&
+            Boolean(kmzTsMatch) &&
+            Number.isFinite(uploadedMs) &&
+            Number.isFinite(treeMs) &&
+            treeMs <= uploadedMs + 15_000 &&
+            uploadedMs - treeMs <= 15 * 60_000 &&
+            feederMatches;
+
+          if (matchesFallbackTime) {
+            matchedTreeIds.push(t.id);
+            return false;
+          }
+          return true;
+        });
+
+        try {
+          localStorage.setItem('grow_row_trees_cache', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      if (matchedTreeIds.length > 0) {
+        for (const id of matchedTreeIds) {
+          deletedRowTreeIdsRef.current.add(id);
+        }
+        writeJsonCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current));
+        const matchedSet = new Set(matchedTreeIds);
+        setFocusedTree((prev) => (prev?.id && matchedSet.has(prev.id) ? null : prev));
+        setEditingTreeId((prev) => (prev && matchedSet.has(prev) ? null : prev));
+      }
+
+      if (historyLinkedItemsRef.current[historyId]) {
+        delete historyLinkedItemsRef.current[historyId];
+        writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+      }
+
+      void Promise.allSettled([
+        deleteKmzUploadHistoryFromCloud(historyId).catch(() => {}),
+        matchedTreeIds.length > 0
+          ? deleteRowTreesBatchFromCloud(matchedTreeIds).catch(() => {})
+          : Promise.resolve()
+      ]);
+      return;
+    }
+
+    // 3. If deleting a "Gabung Data" Tiang file, immediately remove its imported poles & spans too
+    if (targetItem?.targetType === 'tiang' && targetItem.importMode === 'gabung') {
+      const linkedPoleIdSet = new Set((linked?.poleIds || []).map((id) => id.trim().toLowerCase()));
+      const linkedSpanIdSet = new Set((linked?.spanIds || []).map((id) => id.trim().toLowerCase()));
+
+      const allKnownPoles = [
+        ...poles,
+        ...basePolesRef.current,
+        ...cloudPolesRef.current,
+        ...localPolesRef.current
+      ];
+      const matchedPoleIdsSet = new Set<string>();
+      const matchedPoleKeysSet = new Set<string>();
+
+      for (const p of allKnownPoles) {
+        if (!p?.id) continue;
+        const pIdLower = p.id.trim().toLowerCase();
+        const pCodeLower = (p.code || '').trim().toLowerCase();
+        const pSourceLower = (p.kmlSource || '').trim().toLowerCase();
+        const firstNoteLower = (p.inspectionHistory?.[0]?.notes || '').toLowerCase();
+        const matches =
+          linkedPoleIdSet.has(pIdLower) ||
+          linkedPoleIdSet.has(pCodeLower) ||
+          (pSourceLower && candidateNames.includes(pSourceLower)) ||
+          candidateNames.some((n) => firstNoteLower.includes(n));
+        if (matches) {
+          matchedPoleIdsSet.add(p.id);
+          matchedPoleKeysSet.add(pIdLower);
+          if (pCodeLower) matchedPoleKeysSet.add(pCodeLower);
+        }
+      }
+
+      const allKnownSpans = [
+        ...spans,
+        ...baseSpansRef.current,
+        ...cloudSpansRef.current,
+        ...localSpansRef.current
+      ];
+      const matchedSpanIdsSet = new Set<string>();
+      for (const s of allKnownSpans) {
+        if (!s?.id) continue;
+        const sIdLower = s.id.trim().toLowerCase();
+        const sFromLower = (s.fromPoleId || '').trim().toLowerCase();
+        const sToLower = (s.toPoleId || '').trim().toLowerCase();
+        const matches =
+          linkedSpanIdSet.has(sIdLower) ||
+          matchedPoleKeysSet.has(sFromLower) ||
+          matchedPoleKeysSet.has(sToLower);
+        if (matches) {
+          matchedSpanIdsSet.add(s.id);
+        }
+      }
+
+      const matchedPoleIds = Array.from(matchedPoleIdsSet);
+      const matchedSpanIds = Array.from(matchedSpanIdsSet);
+
+      if (matchedPoleIds.length > 0 || matchedSpanIds.length > 0) {
+        for (const id of matchedPoleIds) {
+          deletedPoleIdsRef.current.add(id);
+          deletedPoleIdsRef.current.add(id.toLowerCase());
+          localDeletedPoleIdsRef.current.add(id);
+          localDeletedPoleIdsRef.current.add(id.toLowerCase());
+        }
+        for (const id of matchedSpanIds) {
+          deletedSpanIdsRef.current.add(id);
+          deletedSpanIdsRef.current.add(id.toLowerCase());
+          localDeletedSpanIdsRef.current.add(id);
+          localDeletedSpanIdsRef.current.add(id.toLowerCase());
+        }
+        writeJsonCache(DELETED_POLES_STORAGE_KEY, Array.from(localDeletedPoleIdsRef.current));
+        writeJsonCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current));
+
+        const filterPoleOut = (p: PoleData) =>
+          !matchedPoleIdsSet.has(p.id) && !matchedPoleKeysSet.has((p.id || '').trim().toLowerCase());
+        const filterSpanOut = (s: CableSpan) =>
+          !matchedSpanIdsSet.has(s.id) &&
+          !matchedPoleKeysSet.has((s.fromPoleId || '').trim().toLowerCase()) &&
+          !matchedPoleKeysSet.has((s.toPoleId || '').trim().toLowerCase());
+
+        basePolesRef.current = basePolesRef.current.filter(filterPoleOut);
+        cloudPolesRef.current = cloudPolesRef.current.filter(filterPoleOut);
+        localPolesRef.current = localPolesRef.current.filter(filterPoleOut);
+        baseSpansRef.current = baseSpansRef.current.filter(filterSpanOut);
+        cloudSpansRef.current = cloudSpansRef.current.filter(filterSpanOut);
+        localSpansRef.current = localSpansRef.current.filter(filterSpanOut);
+
+        writeJsonCache(LOCAL_POLES_STORAGE_KEY, localPolesRef.current);
+        writeJsonCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
+
+        setInspectingPole((prev) => (prev?.id && matchedPoleIdsSet.has(prev.id) ? null : prev));
+        recomputeMergedState();
+      }
+
+      if (historyLinkedItemsRef.current[historyId]) {
+        delete historyLinkedItemsRef.current[historyId];
+        writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+      }
+
+      await Promise.race([
+        fetch('/api/poles/bulk-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            poleIds: matchedPoleIds,
+            spanIds: matchedSpanIds,
+            kmlSource: linked?.originalFileName || targetItem.fileName
+          }),
+          keepalive: true
+        }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 400))
+      ]);
+
+      void Promise.allSettled([
+        deleteKmzUploadHistoryFromCloud(historyId).catch(() => {}),
+        matchedPoleIds.length > 0
+          ? deletePolesBatchFromCloud(matchedPoleIds).catch(() => {})
+          : Promise.resolve(),
+        matchedSpanIds.length > 0
+          ? deleteSpansBatchFromCloud(matchedSpanIds).catch(() => {})
+          : Promise.resolve(),
+        matchedPoleIds.length > 0 || matchedSpanIds.length > 0
+          ? saveAppStateToCloud({
+              deletedPoleIds: Array.from(deletedPoleIdsRef.current),
+              deletedSpanIds: Array.from(deletedSpanIdsRef.current)
+            }).catch(() => {})
+          : Promise.resolve()
+      ]);
+      return;
+    }
+
+    if (historyLinkedItemsRef.current[historyId]) {
+      delete historyLinkedItemsRef.current[historyId];
+      writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+    }
+
+    void deleteKmzUploadHistoryFromCloud(historyId).catch((err) => {
+      console.error('Error deleting KMZ upload history from Cloud Firestore:', err);
+    });
   };
 
   const handleImportKmzPoles = async (
@@ -782,19 +1564,107 @@ export default function App() {
     fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => {
     try {
+      const nowIso = new Date().toISOString();
+      const historyId = `UPL-${Date.now()}`;
+      const nextMasterFileName =
+        fileMeta?.fileName || importedPoles[0]?.kmlSource || 'Uploaded_Tiang.kmz';
+
       if (replaceExisting) {
+        masterClearedRef.current = false;
+        setIsMasterCleared(false);
+        masterClearedAtRef.current = '';
+        masterUpdatedAtRef.current = nowIso;
+        localPolesRef.current = [];
+        localSpansRef.current = [];
+        cloudPolesRef.current = [];
+        cloudSpansRef.current = [];
+        deletedPoleIdsRef.current.clear();
+        deletedSpanIdsRef.current.clear();
+        localDeletedPoleIdsRef.current.clear();
+        localDeletedSpanIdsRef.current.clear();
+        writeJsonCache(LOCAL_POLES_STORAGE_KEY, []);
+        writeJsonCache(LOCAL_SPANS_STORAGE_KEY, []);
+        writeJsonCache(DELETED_POLES_STORAGE_KEY, []);
+        writeJsonCache(DELETED_SPANS_STORAGE_KEY, []);
+
         basePolesRef.current = [...importedPoles];
         baseSpansRef.current = [...importedSpans];
         setPoles([...importedPoles]);
         setSpans([...importedSpans]);
-        if (fileMeta?.fileName) {
-          setMasterName(fileMeta.fileName);
+
+        masterNameRef.current = nextMasterFileName;
+        setMasterName(nextMasterFileName);
+        masterNotesRef.current = 'Master Data Diunggah Manual (.KMZ/.KML)';
+        setMasterNotes('Master Data Diunggah Manual (.KMZ/.KML)');
+
+        try {
+          localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
+          localStorage.setItem(MASTER_CLEARED_AT_STORAGE_KEY, '');
+          localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+          localStorage.setItem(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
+          localStorage.setItem(MASTER_NOTES_STORAGE_KEY, 'Master Data Diunggah Manual (.KMZ/.KML)');
+        } catch {}
+
+        // Remove previous master history entry if replacing master data
+        const oldMasterIds = kmzUploadHistory
+          .filter((item) => item.importMode === 'master')
+          .map((item) => item.id);
+        for (const id of oldMasterIds) {
+          deletedHistoryIdsRef.current.add(id);
+          deleteKmzUploadHistoryFromCloud(id).catch(() => {});
         }
+        writeJsonCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+        setKmzUploadHistory((prev) => {
+          const next = prev.filter((item) => item.importMode !== 'master');
+          writeJsonCache('grow_kmz_upload_history_cache', next);
+          return next;
+        });
       } else {
+        if (masterClearedRef.current) {
+          masterClearedRef.current = false;
+          setIsMasterCleared(false);
+          masterUpdatedAtRef.current = nowIso;
+          masterNameRef.current = nextMasterFileName;
+          setMasterName(nextMasterFileName);
+          try {
+            localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
+            localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+            localStorage.setItem(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
+          } catch {}
+        }
+        for (const p of importedPoles) {
+          if (p.id) {
+            deletedPoleIdsRef.current.delete(p.id);
+            deletedPoleIdsRef.current.delete(p.id.toLowerCase());
+            localDeletedPoleIdsRef.current.delete(p.id);
+            localDeletedPoleIdsRef.current.delete(p.id.toLowerCase());
+          }
+        }
+        for (const s of importedSpans) {
+          if (s.id) {
+            deletedSpanIdsRef.current.delete(s.id);
+            deletedSpanIdsRef.current.delete(s.id.toLowerCase());
+            localDeletedSpanIdsRef.current.delete(s.id);
+            localDeletedSpanIdsRef.current.delete(s.id.toLowerCase());
+          }
+        }
+        writeJsonCache(DELETED_POLES_STORAGE_KEY, Array.from(localDeletedPoleIdsRef.current));
+        writeJsonCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current));
+
+        historyLinkedItemsRef.current = {
+          ...historyLinkedItemsRef.current,
+          [historyId]: {
+            poleIds: importedPoles.map((p) => p.id).filter(Boolean),
+            spanIds: importedSpans.map((s) => s.id).filter(Boolean),
+            originalFileName: nextMasterFileName,
+            uploadedAt: nowIso
+          }
+        };
+        writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+
         basePolesRef.current = [...importedPoles, ...basePolesRef.current];
         baseSpansRef.current = [...importedSpans, ...baseSpansRef.current];
-        setPoles(prev => [...importedPoles, ...prev]);
-        setSpans(prev => [...importedSpans, ...prev]);
+        recomputeMergedState();
       }
 
       // Persist all poles carrying evidence photos plus up to 500 poles/spans to Cloud Firestore
@@ -823,9 +1693,25 @@ export default function App() {
         await fetch('/api/poles/bulk-import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ poles: importedPoles, spans: importedSpans, replaceExisting })
+          body: JSON.stringify({
+            poles: importedPoles,
+            spans: importedSpans,
+            replaceExisting,
+            masterName: replaceExisting ? nextMasterFileName : undefined,
+            fileName: nextMasterFileName,
+            notes: replaceExisting ? 'Master Data Diunggah Manual (.KMZ/.KML)' : undefined
+          }),
+          keepalive: true
         });
       } catch (e) {}
+
+      if (replaceExisting) {
+        saveAppStateToCloud({
+          masterName: nextMasterFileName,
+          deletedPoleIds: [],
+          deletedSpanIds: []
+        }).catch(() => {});
+      }
 
       const detectedPhotosCount =
         fileMeta?.photosCount ??
@@ -835,9 +1721,9 @@ export default function App() {
         );
 
       const uniqueFeeders = Array.from(new Set(importedPoles.map((p) => p.feeder).filter(Boolean)));
-      await recordKmzUploadHistory({
-        id: `UPL-${Date.now()}`,
-        fileName: fileMeta?.fileName || importedPoles[0]?.kmlSource || 'Uploaded_Tiang.kmz',
+      void recordKmzUploadHistory({
+        id: historyId,
+        fileName: nextMasterFileName,
         fileSizeBytes: fileMeta?.fileSizeBytes,
         targetType: 'tiang',
         importMode: replaceExisting ? 'master' : 'gabung',
@@ -847,7 +1733,8 @@ export default function App() {
         feederSummary: uniqueFeeders.slice(0, 4).join(', ') + (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
         uploadedByUserId: currentUser?.userId || '9925045ZY',
         uploadedByName: currentUser?.name || 'Administrator',
-        uploadedAt: new Date().toISOString()
+        uploadedAt: nowIso,
+        notes: replaceExisting ? 'Master Data Diunggah Manual (.KMZ/.KML)' : 'Gabungan Data Tiang (.KMZ/.KML)'
       });
 
       handleSelectTab('map');
@@ -861,10 +1748,30 @@ export default function App() {
     fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => {
     try {
+      const nowIso = new Date().toISOString();
+      const historyId = `UPL-${Date.now()}`;
+      const fileName = fileMeta?.fileName || 'Uploaded_Pohon.kmz';
       const preparedTrees = importedTrees.map((t) => ({
         ...t,
         createdByUserId: currentUser?.userId || t.createdByUserId || '9925045ZY'
       }));
+
+      for (const t of preparedTrees) {
+        if (t.id) {
+          deletedRowTreeIdsRef.current.delete(t.id);
+        }
+      }
+      writeJsonCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current));
+
+      historyLinkedItemsRef.current = {
+        ...historyLinkedItemsRef.current,
+        [historyId]: {
+          treeIds: preparedTrees.map((t) => t.id).filter(Boolean),
+          originalFileName: fileName,
+          uploadedAt: nowIso
+        }
+      };
+      writeJsonCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
 
       setRowTrees((prev) => {
         const existingIds = new Set(preparedTrees.map((t) => t.id));
@@ -875,11 +1782,9 @@ export default function App() {
         return next;
       });
 
-      try {
-        await saveRowTreesBatchToCloud(preparedTrees);
-      } catch (err) {
+      void saveRowTreesBatchToCloud(preparedTrees).catch((err) => {
         console.error('Error batch saving KMZ trees to Cloud Firestore:', err);
-      }
+      });
 
       const detectedPhotosCount =
         fileMeta?.photosCount ??
@@ -895,9 +1800,9 @@ export default function App() {
         );
 
       const uniqueFeeders = Array.from(new Set(preparedTrees.map((t) => t.penyulang).filter(Boolean)));
-      await recordKmzUploadHistory({
-        id: `UPL-${Date.now()}`,
-        fileName: fileMeta?.fileName || 'Uploaded_Pohon.kmz',
+      void recordKmzUploadHistory({
+        id: historyId,
+        fileName,
         fileSizeBytes: fileMeta?.fileSizeBytes,
         targetType: 'pohon',
         importMode: 'pohon',
@@ -907,7 +1812,7 @@ export default function App() {
         feederSummary: uniqueFeeders.slice(0, 4).join(', ') + (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
         uploadedByUserId: currentUser?.userId || '9925045ZY',
         uploadedByName: currentUser?.name || 'Administrator',
-        uploadedAt: new Date().toISOString()
+        uploadedAt: nowIso
       });
 
       handleSelectTab('map');
@@ -1719,10 +2624,16 @@ export default function App() {
                 fetchPoles();
                 handleSelectTab('map');
               }}
-              onRestoreMasterData={handleRestoreMasterData}
+              onRestoreMasterData={() => handleRestoreMasterData(isMasterCleared)}
+              onUpdateMasterData={handleUpdateMasterData}
+              onDeleteMasterData={handleDeleteMasterData}
               masterName={masterName}
+              masterNotes={masterNotes}
+              isMasterCleared={isMasterCleared}
               totalMasterPoles={poles.length}
+              totalMasterSpans={spans.length}
               uploadHistory={kmzUploadHistory}
+              onUpdateUploadHistory={handleUpdateKmzUploadHistory}
               onDeleteUploadHistory={handleDeleteKmzUploadHistory}
               onOpenMap={() => handleSelectTab('map')}
               onOpenRowTreeMenu={canAccessRowTreeMenu ? () => handleSelectTab('rowTrees') : undefined}

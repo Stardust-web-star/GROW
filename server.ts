@@ -29,35 +29,112 @@ app.use((req, res, next) => {
   next();
 });
 
-// Path to Persistent Master Data (TITIK TIANG BGL.kml)
+// Path to immutable default Master Data (TITIK TIANG BGL.kml) & mutable active master state
 const MASTER_DATA_PATH = path.join(__dirname, 'src/data/masterPoles.json');
+const ACTIVE_MASTER_PATH = path.join(__dirname, 'src/data/activeMasterState.json');
+const DEFAULT_MASTER_NAME = 'TITIK TIANG BGL.kml';
+const DEFAULT_MASTER_NOTES = 'Data Master Resmi PLN ULP Baguala (Google Earth Pro)';
 
-function loadMasterData(): { poles: PoleData[]; spans: CableSpan[] } {
+interface LoadedMasterState {
+  poles: PoleData[];
+  spans: CableSpan[];
+  masterName: string;
+  masterCleared: boolean;
+  masterNotes: string;
+}
+
+function loadDefaultMasterData(): LoadedMasterState {
   try {
     if (fs.existsSync(MASTER_DATA_PATH)) {
       const raw = fs.readFileSync(MASTER_DATA_PATH, 'utf-8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.poles) && parsed.poles.length > 0) {
-        console.log(`[MasterData] Loaded ${parsed.poles.length} master poles and ${parsed.spans?.length || 0} spans from ${MASTER_DATA_PATH}`);
         return {
           poles: parsed.poles as PoleData[],
-          spans: (parsed.spans || []) as CableSpan[]
+          spans: (parsed.spans || []) as CableSpan[],
+          masterName:
+            typeof parsed.masterName === 'string' && parsed.masterName.trim()
+              ? parsed.masterName.trim()
+              : DEFAULT_MASTER_NAME,
+          masterCleared: false,
+          masterNotes:
+            typeof parsed.masterNotes === 'string' && parsed.masterNotes.trim()
+              ? parsed.masterNotes.trim()
+              : DEFAULT_MASTER_NOTES
         };
       }
     }
   } catch (err) {
-    console.error('[MasterData] Error reading master file:', err);
+    console.error('[MasterData] Error reading default master file:', err);
   }
   return {
     poles: [...INITIAL_POLES],
-    spans: [...INITIAL_SPANS]
+    spans: [...INITIAL_SPANS],
+    masterName: DEFAULT_MASTER_NAME,
+    masterCleared: false,
+    masterNotes: DEFAULT_MASTER_NOTES
   };
 }
+
+function loadMasterData(): LoadedMasterState {
+  try {
+    if (fs.existsSync(ACTIVE_MASTER_PATH)) {
+      const raw = fs.readFileSync(ACTIVE_MASTER_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed.masterCleared === true) {
+        console.log('[MasterData] Active master state is cleared (empty).');
+        return {
+          poles: Array.isArray(parsed.poles) ? (parsed.poles as PoleData[]) : [],
+          spans: Array.isArray(parsed.spans) ? (parsed.spans as CableSpan[]) : [],
+          masterName: typeof parsed.masterName === 'string' ? parsed.masterName : '',
+          masterCleared: true,
+          masterNotes: typeof parsed.masterNotes === 'string' ? parsed.masterNotes : ''
+        };
+      }
+      if (Array.isArray(parsed.poles)) {
+        console.log(
+          `[MasterData] Loaded ${parsed.poles.length} poles and ${parsed.spans?.length || 0} spans from ${ACTIVE_MASTER_PATH}`
+        );
+        return {
+          poles: parsed.poles as PoleData[],
+          spans: (parsed.spans || []) as CableSpan[],
+          masterName:
+            typeof parsed.masterName === 'string' && parsed.masterName.trim()
+              ? parsed.masterName.trim()
+              : DEFAULT_MASTER_NAME,
+          masterCleared: false,
+          masterNotes:
+            typeof parsed.masterNotes === 'string'
+              ? parsed.masterNotes
+              : DEFAULT_MASTER_NOTES
+        };
+      }
+    }
+  } catch (err) {
+    console.error('[MasterData] Error reading active master state file:', err);
+  }
+  const fallback = loadDefaultMasterData();
+  console.log(
+    `[MasterData] Loaded ${fallback.poles.length} default master poles and ${fallback.spans.length} spans`
+  );
+  return fallback;
+}
+
+// Persistent Database for PLN ULP Baguala System
+const initialData = loadMasterData();
+let polesDatabase: PoleData[] = initialData.poles;
+let spansDatabase: CableSpan[] = initialData.spans;
+let currentMasterName: string = initialData.masterName;
+let isMasterCleared: boolean = initialData.masterCleared;
+let currentMasterNotes: string = initialData.masterNotes;
+let spksDatabase: MaintenanceWorkOrder[] = [...INITIAL_SPKS];
 
 function saveMasterData() {
   try {
     const dataToSave = {
-      masterName: 'TITIK TIANG BGL.kml',
+      masterName: currentMasterName,
+      masterCleared: isMasterCleared,
+      masterNotes: currentMasterNotes,
       source: 'Google Earth Pro PLN ULP Baguala',
       lastUpdated: new Date().toISOString(),
       polesCount: polesDatabase.length,
@@ -65,18 +142,14 @@ function saveMasterData() {
       poles: polesDatabase,
       spans: spansDatabase
     };
-    fs.writeFileSync(MASTER_DATA_PATH, JSON.stringify(dataToSave, null, 2), 'utf-8');
-    console.log(`[MasterData] Persisted ${polesDatabase.length} poles to ${MASTER_DATA_PATH}`);
+    fs.writeFileSync(ACTIVE_MASTER_PATH, JSON.stringify(dataToSave, null, 2), 'utf-8');
+    console.log(
+      `[MasterData] Persisted ${polesDatabase.length} poles (master="${currentMasterName}", cleared=${isMasterCleared}) to ${ACTIVE_MASTER_PATH}`
+    );
   } catch (err) {
-    console.error('[MasterData] Error writing master file:', err);
+    console.error('[MasterData] Error writing active master state file:', err);
   }
 }
-
-// Persistent Database for PLN ULP Baguala System
-const initialData = loadMasterData();
-let polesDatabase: PoleData[] = initialData.poles;
-let spansDatabase: CableSpan[] = initialData.spans;
-let spksDatabase: MaintenanceWorkOrder[] = [...INITIAL_SPKS];
 
 // Persistent Users Database for GROW PLN System
 const USERS_DATA_PATH = path.join(__dirname, 'src/data/usersData.json');
@@ -149,27 +222,83 @@ app.get('/api/poles', (req, res) => {
   res.json({
     poles: polesDatabase,
     spans: spansDatabase,
-    masterName: 'TITIK TIANG BGL.kml',
-    isMasterData: true
+    masterName: currentMasterName,
+    masterCleared: isMasterCleared,
+    masterNotes: currentMasterNotes,
+    isMasterData: !isMasterCleared
   });
 });
 
 app.get('/api/master/info', (req, res) => {
   res.json({
-    masterName: 'TITIK TIANG BGL.kml',
+    masterName: currentMasterName,
+    masterCleared: isMasterCleared,
+    masterNotes: currentMasterNotes,
     polesCount: polesDatabase.length,
     spansCount: spansDatabase.length,
     lastUpdated: new Date().toISOString()
   });
 });
 
-app.post('/api/master/restore', (req, res) => {
-  const reloaded = loadMasterData();
-  polesDatabase = reloaded.poles;
-  spansDatabase = reloaded.spans;
+app.put('/api/master', (req, res) => {
+  const { masterName, masterNotes } = req.body || {};
+  if (typeof masterName === 'string') {
+    const trimmedName = masterName.trim();
+    if (!trimmedName) {
+      return res.status(400).json({ error: 'Nama master data tidak boleh kosong' });
+    }
+    currentMasterName = trimmedName;
+    isMasterCleared = false;
+  }
+  if (typeof masterNotes === 'string') {
+    currentMasterNotes = masterNotes.trim();
+  }
+  saveMasterData();
   res.json({
     success: true,
-    message: 'Master data TITIK TIANG BGL.kml berhasil dimuat ulang.',
+    masterName: currentMasterName,
+    masterCleared: isMasterCleared,
+    masterNotes: currentMasterNotes,
+    polesCount: polesDatabase.length,
+    spansCount: spansDatabase.length,
+    message: `Master data "${currentMasterName}" berhasil diperbarui.`
+  });
+});
+
+app.delete('/api/master', (req, res) => {
+  polesDatabase = [];
+  spansDatabase = [];
+  currentMasterName = '';
+  currentMasterNotes = '';
+  isMasterCleared = true;
+  saveMasterData();
+  res.json({
+    success: true,
+    masterName: '',
+    masterCleared: true,
+    polesCount: 0,
+    spansCount: 0,
+    message: 'Master data berhasil dihapus dari dashboard.'
+  });
+});
+
+app.post('/api/master/restore', (req, res) => {
+  const resetToDefault = Boolean(req.body?.resetToDefault);
+  const reloaded = resetToDefault || isMasterCleared ? loadDefaultMasterData() : loadMasterData();
+  polesDatabase = reloaded.poles;
+  spansDatabase = reloaded.spans;
+  currentMasterName = reloaded.masterName || DEFAULT_MASTER_NAME;
+  currentMasterNotes = reloaded.masterNotes || DEFAULT_MASTER_NOTES;
+  isMasterCleared = false;
+  saveMasterData();
+  res.json({
+    success: true,
+    message: `Master data ${currentMasterName} berhasil dimuat ulang.`,
+    masterName: currentMasterName,
+    masterCleared: false,
+    masterNotes: currentMasterNotes,
+    poles: polesDatabase,
+    spans: spansDatabase,
     polesCount: polesDatabase.length,
     spansCount: spansDatabase.length
   });
@@ -186,14 +315,23 @@ app.post('/api/poles', (req, res) => {
 });
 
 app.post('/api/poles/bulk-import', (req, res) => {
-  const { poles, spans, replaceExisting } = req.body;
+  const { poles, spans, replaceExisting, masterName, fileName, notes } = req.body;
   if (!Array.isArray(poles)) {
     return res.status(400).json({ error: 'Data poles harus berupa array' });
   }
 
+  const incomingName = typeof masterName === 'string' && masterName.trim()
+    ? masterName.trim()
+    : typeof fileName === 'string' && fileName.trim()
+      ? fileName.trim()
+      : '';
+
   if (replaceExisting) {
     polesDatabase = [...poles];
     spansDatabase = Array.isArray(spans) ? [...spans] : [];
+    currentMasterName = incomingName || currentMasterName || DEFAULT_MASTER_NAME;
+    currentMasterNotes = typeof notes === 'string' ? notes.trim() : '';
+    isMasterCleared = false;
   } else {
     // Merge avoiding exact ID duplicates
     const existingIds = new Set(polesDatabase.map(p => p.id));
@@ -201,6 +339,10 @@ app.post('/api/poles/bulk-import', (req, res) => {
     polesDatabase = [...uniqueNewPoles, ...polesDatabase];
     if (Array.isArray(spans)) {
       spansDatabase = [...spans, ...spansDatabase];
+    }
+    if (isMasterCleared && polesDatabase.length > 0) {
+      isMasterCleared = false;
+      currentMasterName = incomingName || currentMasterName || 'Master Data Gabungan';
     }
   }
 
@@ -210,7 +352,53 @@ app.post('/api/poles/bulk-import', (req, res) => {
     success: true,
     totalPoles: polesDatabase.length,
     totalSpans: spansDatabase.length,
+    masterName: currentMasterName,
+    masterCleared: isMasterCleared,
     message: `Berhasil menyimpan ${poles.length} tiang ke master data tersimpan.`
+  });
+});
+
+app.post('/api/poles/bulk-delete', (req, res) => {
+  const { poleIds, spanIds, kmlSource } = req.body || {};
+  const poleIdSet = new Set(
+    (Array.isArray(poleIds) ? poleIds : []).map((id: unknown) => String(id || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const spanIdSet = new Set(
+    (Array.isArray(spanIds) ? spanIds : []).map((id: unknown) => String(id || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const sourceKey = typeof kmlSource === 'string' ? kmlSource.trim().toLowerCase() : '';
+
+  const removedPoleKeys = new Set<string>(poleIdSet);
+  polesDatabase = polesDatabase.filter((p) => {
+    const idLower = (p.id || '').trim().toLowerCase();
+    const codeLower = (p.code || '').trim().toLowerCase();
+    const pSource = (p.kmlSource || '').trim().toLowerCase();
+    const matches =
+      poleIdSet.has(idLower) ||
+      poleIdSet.has(codeLower) ||
+      (Boolean(sourceKey) && pSource === sourceKey);
+    if (matches) {
+      if (idLower) removedPoleKeys.add(idLower);
+      if (codeLower) removedPoleKeys.add(codeLower);
+      return false;
+    }
+    return true;
+  });
+
+  spansDatabase = spansDatabase.filter((s) => {
+    const sId = (s.id || '').trim().toLowerCase();
+    const sFrom = (s.fromPoleId || '').trim().toLowerCase();
+    const sTo = (s.toPoleId || '').trim().toLowerCase();
+    if (spanIdSet.has(sId)) return false;
+    if (removedPoleKeys.has(sFrom) || removedPoleKeys.has(sTo)) return false;
+    return true;
+  });
+
+  saveMasterData();
+  res.json({
+    success: true,
+    totalPoles: polesDatabase.length,
+    totalSpans: spansDatabase.length
   });
 });
 

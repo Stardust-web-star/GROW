@@ -426,6 +426,27 @@ export async function deletePoleFromCloud(poleId: string) {
   }
 }
 
+export async function deletePolesBatchFromCloud(poleIds: string[]) {
+  if (!poleIds || poleIds.length === 0) return;
+  const path = 'poles';
+  try {
+    const BATCH_LIMIT = 350;
+    for (let i = 0; i < poleIds.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      const chunk = poleIds.slice(i, i + BATCH_LIMIT);
+      for (const id of chunk) {
+        const cleanId = (id || '').trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_').slice(0, 128);
+        if (cleanId) {
+          batch.delete(doc(db, 'poles', cleanId));
+        }
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function saveSpanToCloud(span: CableSpan) {
   const cleanId = (span.id || `SPAN-${Date.now()}`).trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_');
   const path = `spans/${cleanId}`;
@@ -453,6 +474,27 @@ export async function deleteSpanFromCloud(spanId: string) {
   try {
     await deleteDoc(doc(db, 'spans', cleanId));
     console.log(`[Firestore Sync] 🗑️ Cable Span ${cleanId} deleted from cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteSpansBatchFromCloud(spanIds: string[]) {
+  if (!spanIds || spanIds.length === 0) return;
+  const path = 'spans';
+  try {
+    const BATCH_LIMIT = 350;
+    for (let i = 0; i < spanIds.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      const chunk = spanIds.slice(i, i + BATCH_LIMIT);
+      for (const id of chunk) {
+        const cleanId = (id || '').trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_').slice(0, 128);
+        if (cleanId) {
+          batch.delete(doc(db, 'spans', cleanId));
+        }
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -567,6 +609,28 @@ export async function deleteRowTreeFromCloud(treeId: string) {
   try {
     await deleteDoc(doc(db, 'row_trees', cleanId));
     console.log(`[Firestore Sync] 🗑️ RowTree ${cleanId} deleted from cloud.`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteRowTreesBatchFromCloud(treeIds: string[]) {
+  if (!treeIds || treeIds.length === 0) return;
+  const path = 'row_trees';
+  try {
+    const BATCH_LIMIT = 350;
+    for (let i = 0; i < treeIds.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      const chunk = treeIds.slice(i, i + BATCH_LIMIT);
+      for (const id of chunk) {
+        const cleanId = (id || '').trim().replace(/[^a-zA-Z0-9_\-\.]/g, '_').slice(0, 128);
+        if (cleanId) {
+          batch.delete(doc(db, 'row_trees', cleanId));
+        }
+      }
+      await batch.commit();
+    }
+    console.log(`[Firestore Sync] 🗑️ Batch deleted ${treeIds.length} RowTree points from cloud.`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
