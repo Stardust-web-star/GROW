@@ -243,9 +243,72 @@ export default function App() {
     setActiveTab(tab);
   };
 
-  const [poles, setPoles] = useState<PoleData[]>(INITIAL_POLES);
-  const [spans, setSpans] = useState<CableSpan[]>(INITIAL_SPANS);
-  const [spks, setSpks] = useState<MaintenanceWorkOrder[]>(INITIAL_SPKS);
+  const LOCAL_SPANS_STORAGE_KEY = 'grow_local_spans_cache';
+  const DELETED_SPANS_STORAGE_KEY = 'grow_deleted_span_ids_cache';
+  const LOCAL_POLES_STORAGE_KEY = 'grow_local_poles_cache';
+  const DELETED_POLES_STORAGE_KEY = 'grow_deleted_pole_ids_cache';
+
+  const readJsonCache = <T,>(key: string, fallback: T): T => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        return JSON.parse(raw) as T;
+      }
+    } catch {}
+    return fallback;
+  };
+
+  const writeJsonCache = (key: string, value: unknown) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  };
+
+  // Synchronization refs hydrated from localStorage so edits/deletes survive refresh & logout even offline/over quota
+  const initialLocalPoles = useMemo(() => {
+    const list = readJsonCache<PoleData[]>(LOCAL_POLES_STORAGE_KEY, []);
+    return Array.isArray(list) ? list : [];
+  }, []);
+  const initialLocalSpans = useMemo(() => {
+    const list = readJsonCache<CableSpan[]>(LOCAL_SPANS_STORAGE_KEY, []);
+    return Array.isArray(list) ? list : [];
+  }, []);
+  const initialDeletedPoleIds = useMemo(() => {
+    const list = readJsonCache<string[]>(DELETED_POLES_STORAGE_KEY, []);
+    return new Set(Array.isArray(list) ? list.filter(Boolean) : []);
+  }, []);
+  const initialDeletedSpanIds = useMemo(() => {
+    const list = readJsonCache<string[]>(DELETED_SPANS_STORAGE_KEY, []);
+    return new Set(Array.isArray(list) ? list.filter(Boolean) : []);
+  }, []);
+
+  const basePolesRef = useRef<PoleData[]>(INITIAL_POLES);
+  const baseSpansRef = useRef<CableSpan[]>(INITIAL_SPANS);
+  const cloudPolesRef = useRef<PoleData[]>([]);
+  const cloudSpansRef = useRef<CableSpan[]>([]);
+  const localPolesRef = useRef<PoleData[]>(initialLocalPoles);
+  const localSpansRef = useRef<CableSpan[]>(initialLocalSpans);
+  const localDeletedPoleIdsRef = useRef<Set<string>>(new Set(initialDeletedPoleIds));
+  const localDeletedSpanIdsRef = useRef<Set<string>>(new Set(initialDeletedSpanIds));
+  const deletedPoleIdsRef = useRef<Set<string>>(new Set(initialDeletedPoleIds));
+  const deletedSpanIdsRef = useRef<Set<string>>(new Set(initialDeletedSpanIds));
+
+  const [poles, setPoles] = useState<PoleData[]>(() =>
+    mergePolesWithCloud(INITIAL_POLES, initialLocalPoles, initialDeletedPoleIds)
+  );
+  const [spans, setSpans] = useState<CableSpan[]>(() =>
+    mergeSpansWithCloud(INITIAL_SPANS, initialLocalSpans, initialDeletedSpanIds)
+  );
+  const [spks, setSpks] = useState<MaintenanceWorkOrder[]>(() => {
+    try {
+      const cached = localStorage.getItem('grow_spks_cache');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return INITIAL_SPKS;
+  });
   const [rowTrees, setRowTrees] = useState<RowTreeInspection[]>(() => {
     try {
       const cached = localStorage.getItem('grow_row_trees_cache');
@@ -271,14 +334,6 @@ export default function App() {
   const [masterName, setMasterName] = useState<string>('TITIK TIANG BGL.kml');
   const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(true);
   const [systemMeta, setSystemMeta] = useState<SystemMetaState | null>(null);
-
-  // Synchronization refs for instant live updates across AI Studio & Vercel
-  const basePolesRef = useRef<PoleData[]>(INITIAL_POLES);
-  const baseSpansRef = useRef<CableSpan[]>(INITIAL_SPANS);
-  const cloudPolesRef = useRef<PoleData[]>([]);
-  const cloudSpansRef = useRef<CableSpan[]>([]);
-  const deletedPoleIdsRef = useRef<Set<string>>(new Set());
-  const deletedSpanIdsRef = useRef<Set<string>>(new Set());
 
   const [inspectingPole, setInspectingPole] = useState<PoleData | null>(null);
   const [showAddPoleModal, setShowAddPoleModal] = useState<boolean>(false);
@@ -427,23 +482,41 @@ export default function App() {
   const [newPoleLocation, setNewPoleLocation] = useState('Jl. Syaranualo, Passo, Ambon');
   const [newPoleClearance, setNewPoleClearance] = useState(5);
 
+  const getCombinedPolesOverlay = useCallback((): PoleData[] => {
+    return [...cloudPolesRef.current, ...localPolesRef.current];
+  }, []);
+
+  const getCombinedSpansOverlay = useCallback((): CableSpan[] => {
+    // Combine cloud and local spans ordered oldest -> newest by updatedAt so the newest mutation always wins in mergeSpansWithCloud
+    const combined = [...cloudSpansRef.current, ...localSpansRef.current];
+    return combined.sort((a, b) => (a.updatedAt || '').localeCompare(b.updatedAt || ''));
+  }, []);
+
+  const recomputeMergedState = useCallback(() => {
+    setPoles(
+      mergePolesWithCloud(basePolesRef.current, getCombinedPolesOverlay(), deletedPoleIdsRef.current)
+    );
+    setSpans(
+      mergeSpansWithCloud(baseSpansRef.current, getCombinedSpansOverlay(), deletedSpanIdsRef.current)
+    );
+  }, [getCombinedPolesOverlay, getCombinedSpansOverlay]);
+
   const fetchPoles = async () => {
     try {
       const res = await fetch('/api/poles');
       if (res.ok) {
         const data = await res.json();
-        if (data.poles && data.poles.length > 0) {
+        if (Array.isArray(data.poles) && data.poles.length > 0) {
           basePolesRef.current = data.poles;
-          setPoles(mergePolesWithCloud(data.poles, cloudPolesRef.current, deletedPoleIdsRef.current));
         }
-        if (data.spans && data.spans.length > 0) {
+        if (Array.isArray(data.spans)) {
           baseSpansRef.current = data.spans;
-          setSpans(mergeSpansWithCloud(data.spans, cloudSpansRef.current, deletedSpanIdsRef.current));
         }
+        recomputeMergedState();
         if (data.masterName) setMasterName(data.masterName);
       }
     } catch (err) {
-      // Backend not running (e.g. static on Vercel), handled by bundled data & Firestore
+      // Backend not running (e.g. static on Vercel), handled by bundled data, localStorage, & Firestore
     }
   };
 
@@ -466,31 +539,79 @@ export default function App() {
     fetchSpks();
 
     // 1. Subscribe to App State (deletion ledger & global settings)
-    const unsubAppState = subscribeToAppState((appState) => {
-      if (appState) {
-        setSystemMeta(appState);
-        if (appState.deletedPoleIds && Array.isArray(appState.deletedPoleIds)) {
-          deletedPoleIdsRef.current = new Set(appState.deletedPoleIds.map(id => (id || '').toLowerCase()));
+    const unsubAppState = subscribeToAppState(
+      (appState) => {
+        if (appState) {
+          setSystemMeta(appState);
+          if (appState.baselineAllGreenV1 === true) {
+            try {
+              localStorage.setItem('grow_baseline_all_green_v1', 'true');
+            } catch {}
+          }
+          const cloudDeletedPoles = Array.isArray(appState.deletedPoleIds)
+            ? appState.deletedPoleIds.map(id => (id || '').toLowerCase()).filter(Boolean)
+            : [];
+          deletedPoleIdsRef.current = new Set([
+            ...cloudDeletedPoles,
+            ...Array.from(localDeletedPoleIdsRef.current)
+          ]);
+
+          const cloudDeletedSpans = Array.isArray(appState.deletedSpanIds)
+            ? appState.deletedSpanIds.map(id => (id || '').toLowerCase()).filter(Boolean)
+            : [];
+          const mergedDeletedSpans = new Set([
+            ...cloudDeletedSpans,
+            ...Array.from(localDeletedSpanIdsRef.current)
+          ]);
+
+          // Do not let a stale cloud deletion ledger hide a span drawn more recently in localSpansRef
+          const appUpdatedMs = appState.lastUpdated ? Date.parse(appState.lastUpdated) : 0;
+          const allPolesForAlias = [...basePolesRef.current, ...cloudPolesRef.current, ...localPolesRef.current];
+          for (const ls of localSpansRef.current) {
+            const lsUpdatedMs = ls.updatedAt ? Date.parse(ls.updatedAt) : 0;
+            if (lsUpdatedMs >= appUpdatedMs) {
+              const findAliases = (idOrCode?: string) => {
+                const k = (idOrCode || '').trim().toLowerCase();
+                if (!k) return [];
+                const p = allPolesForAlias.find(
+                  item => item.id.trim().toLowerCase() === k || (item.code && item.code.trim().toLowerCase() === k)
+                );
+                return Array.from(new Set([k, p?.id?.trim().toLowerCase(), p?.code?.trim().toLowerCase()].filter(Boolean) as string[]));
+              };
+              const fromA = findAliases(ls.fromPoleId);
+              const toA = findAliases(ls.toPoleId);
+              if (ls.id) {
+                mergedDeletedSpans.delete(ls.id);
+                mergedDeletedSpans.delete(ls.id.toLowerCase());
+              }
+              for (const f of fromA) {
+                for (const t of toA) {
+                  const pair = f < t ? `${f}<->${t}` : `${t}<->${f}`;
+                  mergedDeletedSpans.delete(pair);
+                }
+              }
+            }
+          }
+          deletedSpanIdsRef.current = mergedDeletedSpans;
+
+          if (appState.feederColors) {
+            try {
+              const parsed = JSON.parse(appState.feederColors);
+              setFeederColors(prev => ({ ...prev, ...parsed }));
+            } catch (e) {}
+          }
+          recomputeMergedState();
         }
-        if (appState.deletedSpanIds && Array.isArray(appState.deletedSpanIds)) {
-          deletedSpanIdsRef.current = new Set(appState.deletedSpanIds.map(id => (id || '').toLowerCase()));
-        }
-        if (appState.feederColors) {
-          try {
-            const parsed = JSON.parse(appState.feederColors);
-            setFeederColors(prev => ({ ...prev, ...parsed }));
-          } catch (e) {}
-        }
-        // Re-merge with active deletion ledger
-        setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
-        setSpans(mergeSpansWithCloud(baseSpansRef.current, cloudSpansRef.current, deletedSpanIdsRef.current));
+      },
+      () => {
+        setIsCloudSyncing(false);
       }
-    });
+    );
 
     // 2. Subscribe to Real-Time Cloud Poles (updated or created on Vercel or AI Studio)
     const unsubPoles = subscribeToPoles((cloudPoles) => {
       cloudPolesRef.current = cloudPoles || [];
-      setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
+      recomputeMergedState();
       setIsCloudSyncing(true);
     }, () => {
       setIsCloudSyncing(false);
@@ -499,32 +620,51 @@ export default function App() {
     // 3. Subscribe to Real-Time Cloud Cable Spans (tarik kabel, ubah kondisi di Vercel atau AI Studio)
     const unsubSpans = subscribeToSpans((cloudSpans) => {
       cloudSpansRef.current = cloudSpans || [];
-      setSpans(mergeSpansWithCloud(baseSpansRef.current, cloudSpansRef.current, deletedSpanIdsRef.current));
+      recomputeMergedState();
       setIsCloudSyncing(true);
     }, () => {
       setIsCloudSyncing(false);
     });
 
     // 4. Subscribe to Real-Time Work Orders (SPK)
-    const unsubSpks = subscribeToSpks((cloudSpks) => {
-      setSpks(cloudSpks || []);
-    });
+    const unsubSpks = subscribeToSpks(
+      (cloudSpks) => {
+        const list = cloudSpks || [];
+        setSpks(list);
+        try {
+          localStorage.setItem('grow_spks_cache', JSON.stringify(list));
+        } catch {}
+      },
+      () => {
+        setIsCloudSyncing(false);
+      }
+    );
 
     // 5. Subscribe to Real-Time ROW Tree Inspections (Form Peta Pohon)
-    const unsubRowTrees = subscribeToRowTrees((cloudTrees) => {
-      setRowTrees(cloudTrees || []);
-      try {
-        localStorage.setItem('grow_row_trees_cache', JSON.stringify(cloudTrees || []));
-      } catch {}
-    });
+    const unsubRowTrees = subscribeToRowTrees(
+      (cloudTrees) => {
+        setRowTrees(cloudTrees || []);
+        try {
+          localStorage.setItem('grow_row_trees_cache', JSON.stringify(cloudTrees || []));
+        } catch {}
+      },
+      () => {
+        setIsCloudSyncing(false);
+      }
+    );
 
     // 6. Subscribe to Real-Time KMZ/KML Upload History
-    const unsubKmzHistory = subscribeToKmzUploadHistory((cloudHistory) => {
-      setKmzUploadHistory(cloudHistory || []);
-      try {
-        localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(cloudHistory || []));
-      } catch {}
-    });
+    const unsubKmzHistory = subscribeToKmzUploadHistory(
+      (cloudHistory) => {
+        setKmzUploadHistory(cloudHistory || []);
+        try {
+          localStorage.setItem('grow_kmz_upload_history_cache', JSON.stringify(cloudHistory || []));
+        } catch {}
+      },
+      () => {
+        setIsCloudSyncing(false);
+      }
+    );
 
     return () => {
       unsubAppState();
@@ -572,24 +712,32 @@ export default function App() {
     try {
       deletedPoleIdsRef.current.clear();
       deletedSpanIdsRef.current.clear();
+      localDeletedPoleIdsRef.current.clear();
+      localDeletedSpanIdsRef.current.clear();
+      localPolesRef.current = [];
+      localSpansRef.current = [];
+      writeJsonCache(LOCAL_POLES_STORAGE_KEY, []);
+      writeJsonCache(LOCAL_SPANS_STORAGE_KEY, []);
+      writeJsonCache(DELETED_POLES_STORAGE_KEY, []);
+      writeJsonCache(DELETED_SPANS_STORAGE_KEY, []);
+
       basePolesRef.current = [...INITIAL_POLES];
       baseSpansRef.current = [...INITIAL_SPANS];
       cloudPolesRef.current = [];
       cloudSpansRef.current = [];
 
-      await saveAppStateToCloud({
-        deletedPoleIds: [],
-        deletedSpanIds: []
-      });
-      await ensureAllGreenBaselineInCloud(true);
-
       setPoles([...INITIAL_POLES]);
       setSpans([...INITIAL_SPANS]);
       setSpks([]);
 
-      try {
-        await fetch('/api/master/restore', { method: 'POST' });
-      } catch (e) {}
+      await Promise.allSettled([
+        fetch('/api/master/restore', { method: 'POST', keepalive: true }),
+        saveAppStateToCloud({
+          deletedPoleIds: [],
+          deletedSpanIds: []
+        }),
+        ensureAllGreenBaselineInCloud(true)
+      ]);
 
       handleSelectTab('map');
     } catch (err) {
@@ -769,6 +917,11 @@ export default function App() {
   };
 
   const handleCreateSpan = async (newSpan: CableSpan) => {
+    const stampedSpan: CableSpan = {
+      ...newSpan,
+      updatedAt: new Date().toISOString()
+    };
+
     // 1. Resolve pole aliases (both ID and code) for both endpoints
     const findPoleObj = (idOrCode?: string) => {
       if (!idOrCode) return undefined;
@@ -779,17 +932,17 @@ export default function App() {
       );
     };
 
-    const fromObj = findPoleObj(newSpan.fromPoleId);
-    const toObj = findPoleObj(newSpan.toPoleId);
+    const fromObj = findPoleObj(stampedSpan.fromPoleId);
+    const toObj = findPoleObj(stampedSpan.toPoleId);
 
     const fromAliases = Array.from(new Set([
-      newSpan.fromPoleId,
+      stampedSpan.fromPoleId,
       fromObj?.id,
       fromObj?.code
     ].filter(Boolean).map(x => String(x).trim().toLowerCase())));
 
     const toAliases = Array.from(new Set([
-      newSpan.toPoleId,
+      stampedSpan.toPoleId,
       toObj?.id,
       toObj?.code
     ].filter(Boolean).map(x => String(x).trim().toLowerCase())));
@@ -802,88 +955,118 @@ export default function App() {
              (fromAliases.includes(sTo) && toAliases.includes(sFrom));
     };
 
-    // 2. Explicitly UNBLOCK all alias pair combinations from deletion ledger
+    // 2. Explicitly UNBLOCK all alias pair combinations from deletion ledger (both memory & localStorage)
     for (const f of fromAliases) {
       for (const t of toAliases) {
         const pair = f < t ? `${f}<->${t}` : `${t}<->${f}`;
         deletedSpanIdsRef.current.delete(pair);
         deletedSpanIdsRef.current.delete(pair.toLowerCase());
+        localDeletedSpanIdsRef.current.delete(pair);
+        localDeletedSpanIdsRef.current.delete(pair.toLowerCase());
       }
     }
-    deletedSpanIdsRef.current.delete(newSpan.id);
-    deletedSpanIdsRef.current.delete(newSpan.id.toLowerCase());
+    deletedSpanIdsRef.current.delete(stampedSpan.id);
+    deletedSpanIdsRef.current.delete(stampedSpan.id.toLowerCase());
+    localDeletedSpanIdsRef.current.delete(stampedSpan.id);
+    localDeletedSpanIdsRef.current.delete(stampedSpan.id.toLowerCase());
 
     // Also unblock any previously recorded span IDs for this connection
-    const oldSpansForPair = [...baseSpansRef.current, ...cloudSpansRef.current].filter(isSpanBetweenThesePoles);
+    const oldSpansForPair = [
+      ...baseSpansRef.current,
+      ...cloudSpansRef.current,
+      ...localSpansRef.current
+    ].filter(isSpanBetweenThesePoles);
     for (const oldS of oldSpansForPair) {
       if (oldS.id) {
         deletedSpanIdsRef.current.delete(oldS.id);
         deletedSpanIdsRef.current.delete(oldS.id.toLowerCase());
+        localDeletedSpanIdsRef.current.delete(oldS.id);
+        localDeletedSpanIdsRef.current.delete(oldS.id.toLowerCase());
       }
     }
+    writeJsonCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current));
 
-    // 3. Synchronize in-memory refs immediately (replace previous spans for this connection with newSpan)
-    baseSpansRef.current = [newSpan, ...baseSpansRef.current.filter(s => !isSpanBetweenThesePoles(s))];
-    cloudSpansRef.current = [newSpan, ...cloudSpansRef.current.filter(s => !isSpanBetweenThesePoles(s))];
+    // 3. Synchronize localStorage & in-memory refs immediately
+    localSpansRef.current = [
+      stampedSpan,
+      ...localSpansRef.current.filter(
+        s => s.id !== stampedSpan.id && !isSpanBetweenThesePoles(s)
+      )
+    ];
+    writeJsonCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
+
+    baseSpansRef.current = [stampedSpan, ...baseSpansRef.current.filter(s => !isSpanBetweenThesePoles(s))];
+    cloudSpansRef.current = [stampedSpan, ...cloudSpansRef.current.filter(s => !isSpanBetweenThesePoles(s))];
 
     // 4. Optimistic state update via merge
-    setSpans(mergeSpansWithCloud(baseSpansRef.current, cloudSpansRef.current, deletedSpanIdsRef.current));
+    recomputeMergedState();
 
-    // 5. Persist to Cloud Firestore (syncs across AI Studio and Vercel in real time)
-    try {
-      await saveSpanToCloud(newSpan);
-      await saveAppStateToCloud({
-        deletedSpanIds: Array.from(deletedSpanIdsRef.current)
-      });
-      // Clean up any stale duplicate span docs in Firestore between these two poles
-      for (const oldS of oldSpansForPair) {
-        if (oldS.id && oldS.id !== newSpan.id) {
-          deleteSpanFromCloud(oldS.id).catch(() => {});
+    // 5. Persist immediately in parallel to local Express server AND Cloud Firestore
+    // (Never block server/keepalive persistence behind Firestore retries/quota)
+    const serverPromise = fetch('/api/spans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(stampedSpan),
+      keepalive: true
+    }).catch(() => {});
+
+    const cloudPromise = (async () => {
+      try {
+        await saveSpanToCloud(stampedSpan);
+        await saveAppStateToCloud({
+          deletedSpanIds: Array.from(deletedSpanIdsRef.current)
+        });
+        for (const oldS of oldSpansForPair) {
+          if (oldS.id && oldS.id !== stampedSpan.id) {
+            deleteSpanFromCloud(oldS.id).catch(() => {});
+          }
         }
+      } catch (err) {
+        console.warn('Cloud Firestore sync deferred for span:', err);
       }
-    } catch (err) {
-      console.error('Error saving span to Cloud Firestore:', err);
-    }
+    })();
 
-    // 6. Notify local backend if running
-    try {
-      await fetch('/api/spans', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newSpan)
-      });
-    } catch (err) {}
+    await Promise.allSettled([serverPromise, cloudPromise]);
   };
 
   const handleUpdateSpan = async (updatedSpan: CableSpan) => {
     const { autoCriticalByTree, ...cleanInput } = updatedSpan;
-    const sanitizedSpan: CableSpan = autoCriticalByTree
-      ? {
-          ...cleanInput,
-          cableCondition:
-            cleanInput.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)'
-              ? autoCriticalByTree.originalCableCondition || 'Baik'
-              : cleanInput.cableCondition,
-          treeDistanceMeters:
-            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-              ? autoCriticalByTree.originalTreeDistanceMeters
-              : cleanInput.treeDistanceMeters,
-          clearanceMeters:
-            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-              ? autoCriticalByTree.originalClearanceMeters ?? cleanInput.clearanceMeters
-              : cleanInput.clearanceMeters,
-          hasViolation:
-            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-              ? Boolean(autoCriticalByTree.originalHasViolation)
-              : cleanInput.hasViolation,
-          violationType:
-            cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-              ? autoCriticalByTree.originalViolationType
-              : cleanInput.violationType
-        }
-      : cleanInput;
+    const sanitizedSpan: CableSpan = {
+      ...(autoCriticalByTree
+        ? {
+            ...cleanInput,
+            cableCondition:
+              cleanInput.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)'
+                ? autoCriticalByTree.originalCableCondition || 'Baik'
+                : cleanInput.cableCondition,
+            treeDistanceMeters:
+              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+                ? autoCriticalByTree.originalTreeDistanceMeters
+                : cleanInput.treeDistanceMeters,
+            clearanceMeters:
+              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+                ? autoCriticalByTree.originalClearanceMeters ?? cleanInput.clearanceMeters
+                : cleanInput.clearanceMeters,
+            hasViolation:
+              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+                ? Boolean(autoCriticalByTree.originalHasViolation)
+                : cleanInput.hasViolation,
+            violationType:
+              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
+                ? autoCriticalByTree.originalViolationType
+                : cleanInput.violationType
+          }
+        : cleanInput),
+      updatedAt: new Date().toISOString()
+    };
 
-    // 1. Synchronize in-memory refs immediately
+    // 1. Persist locally & synchronize in-memory refs immediately
+    localSpansRef.current = [
+      sanitizedSpan,
+      ...localSpansRef.current.filter(s => s.id !== sanitizedSpan.id)
+    ];
+    writeJsonCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
+
     baseSpansRef.current = baseSpansRef.current.map(s => s.id === sanitizedSpan.id ? sanitizedSpan : s);
     const existsInCloud = cloudSpansRef.current.some(s => s.id === sanitizedSpan.id);
     cloudSpansRef.current = existsInCloud
@@ -891,23 +1074,20 @@ export default function App() {
       : [sanitizedSpan, ...cloudSpansRef.current];
 
     // 2. Optimistic state update
-    setSpans(mergeSpansWithCloud(baseSpansRef.current, cloudSpansRef.current, deletedSpanIdsRef.current));
+    recomputeMergedState();
 
-    // 3. Persist to Cloud Firestore
-    try {
-      await saveSpanToCloud(sanitizedSpan);
-    } catch (err) {
-      console.error('Error updating span in Cloud Firestore:', err);
-    }
-
-    // 4. Notify local backend if running
-    try {
-      await fetch(`/api/spans/${encodeURIComponent(updatedSpan.id)}`, {
+    // 3. Persist in parallel to local backend and Cloud Firestore
+    await Promise.allSettled([
+      fetch(`/api/spans/${encodeURIComponent(sanitizedSpan.id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedSpan)
-      });
-    } catch (err) {}
+        body: JSON.stringify(sanitizedSpan),
+        keepalive: true
+      }).catch(() => {}),
+      saveSpanToCloud(sanitizedSpan).catch((err) => {
+        console.warn('Cloud Firestore sync deferred for span update:', err);
+      })
+    ]);
   };
 
   const handleDeleteSpan = async (spanId: string, fromPoleId?: string, toPoleId?: string) => {
@@ -927,9 +1107,12 @@ export default function App() {
     let effectiveFrom = fromPoleId;
     let effectiveTo = toPoleId;
     if (!effectiveFrom || !effectiveTo) {
-      const knownSpan = [...cloudSpansRef.current, ...baseSpansRef.current, ...spans].find(s => 
-        s.id === spanId || (s.id || '').toLowerCase() === targetId
-      );
+      const knownSpan = [
+        ...localSpansRef.current,
+        ...cloudSpansRef.current,
+        ...baseSpansRef.current,
+        ...spans
+      ].find(s => s.id === spanId || (s.id || '').toLowerCase() === targetId);
       if (knownSpan) {
         effectiveFrom = effectiveFrom || knownSpan.fromPoleId;
         effectiveTo = effectiveTo || knownSpan.toPoleId;
@@ -963,86 +1146,120 @@ export default function App() {
       return false;
     };
 
-    // 2. Add to deletion ledger: all aliases, pairs, and IDs
-    deletedSpanIdsRef.current.add(targetId);
-    if (spanId) deletedSpanIdsRef.current.add(spanId);
+    // 2. Add to deletion ledger (both memory & localStorage): all aliases, pairs, and IDs
+    const recordDeletedKey = (k: string) => {
+      if (!k) return;
+      deletedSpanIdsRef.current.add(k);
+      localDeletedSpanIdsRef.current.add(k);
+    };
+    recordDeletedKey(targetId);
+    if (spanId) recordDeletedKey(spanId);
 
     for (const f of fromAliases) {
       for (const t of toAliases) {
         const pair = f < t ? `${f}<->${t}` : `${t}<->${f}`;
-        deletedSpanIdsRef.current.add(pair);
-        deletedSpanIdsRef.current.add(pair.toLowerCase());
+        recordDeletedKey(pair);
+        recordDeletedKey(pair.toLowerCase());
       }
     }
 
-    // Collect all matching spans across base & cloud
-    const matchingSpans = [...baseSpansRef.current, ...cloudSpansRef.current].filter(isSpanBetweenThesePoles);
+    // Collect all matching spans across base, cloud, & local
+    const matchingSpans = [
+      ...baseSpansRef.current,
+      ...cloudSpansRef.current,
+      ...localSpansRef.current
+    ].filter(isSpanBetweenThesePoles);
     for (const s of matchingSpans) {
       if (s.id) {
-        deletedSpanIdsRef.current.add(s.id);
-        deletedSpanIdsRef.current.add(s.id.toLowerCase());
+        recordDeletedKey(s.id);
+        recordDeletedKey(s.id.toLowerCase());
       }
     }
+    writeJsonCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current));
 
-    // 3. Remove immediately from in-memory refs
+    // 3. Remove immediately from localStorage & in-memory refs
+    localSpansRef.current = localSpansRef.current.filter(s => !isSpanBetweenThesePoles(s));
+    writeJsonCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
+
     baseSpansRef.current = baseSpansRef.current.filter(s => !isSpanBetweenThesePoles(s));
     cloudSpansRef.current = cloudSpansRef.current.filter(s => !isSpanBetweenThesePoles(s));
 
     // 4. Optimistic state update via merge
-    setSpans(mergeSpansWithCloud(baseSpansRef.current, cloudSpansRef.current, deletedSpanIdsRef.current));
+    recomputeMergedState();
 
-    // 5. Persist deletion to Cloud Firestore (delete all matching docs in cloud)
-    try {
-      await deleteSpanFromCloud(spanId);
-      for (const s of matchingSpans) {
-        if (s.id && s.id !== spanId) {
-          deleteSpanFromCloud(s.id).catch(() => {});
+    // 5. Persist deletion immediately in parallel to local Express server AND Cloud Firestore
+    const deleteUrl = effectiveFrom && effectiveTo
+      ? `/api/spans/${encodeURIComponent(spanId)}?from=${encodeURIComponent(effectiveFrom)}&to=${encodeURIComponent(effectiveTo)}`
+      : `/api/spans/${encodeURIComponent(spanId)}`;
+
+    const serverDeletePromise = fetch(deleteUrl, {
+      method: 'DELETE',
+      keepalive: true
+    }).catch(() => {});
+
+    const cloudDeletePromise = (async () => {
+      try {
+        await deleteSpanFromCloud(spanId);
+        for (const s of matchingSpans) {
+          if (s.id && s.id !== spanId) {
+            deleteSpanFromCloud(s.id).catch(() => {});
+          }
         }
+        await saveAppStateToCloud({
+          deletedSpanIds: Array.from(deletedSpanIdsRef.current)
+        });
+      } catch (err) {
+        console.warn('Cloud Firestore sync deferred for span deletion:', err);
       }
-      await saveAppStateToCloud({
-        deletedSpanIds: Array.from(deletedSpanIdsRef.current)
-      });
-    } catch (err) {
-      console.error('Error deleting span in Cloud Firestore:', err);
-    }
+    })();
 
-    // 6. Notify local backend
-    try {
-      const url = effectiveFrom && effectiveTo
-        ? `/api/spans/${encodeURIComponent(spanId)}?from=${encodeURIComponent(effectiveFrom)}&to=${encodeURIComponent(effectiveTo)}`
-        : `/api/spans/${encodeURIComponent(spanId)}`;
-      await fetch(url, { method: 'DELETE' });
-    } catch (err) {}
+    await Promise.allSettled([serverDeletePromise, cloudDeletePromise]);
   };
 
   const handleDeletePole = async (poleId: string) => {
     const cleanId = poleId.trim().toLowerCase();
 
-    // 1. Optimistically update local state immediately
+    // 1. Add to deletion ledger (both memory & localStorage)
+    deletedPoleIdsRef.current.add(cleanId);
+    deletedPoleIdsRef.current.add(poleId);
+    localDeletedPoleIdsRef.current.add(cleanId);
+    localDeletedPoleIdsRef.current.add(poleId);
+    writeJsonCache(DELETED_POLES_STORAGE_KEY, Array.from(localDeletedPoleIdsRef.current));
+
+    localPolesRef.current = localPolesRef.current.filter(
+      p => p.id.toLowerCase() !== cleanId && p.code.toLowerCase() !== cleanId
+    );
+    writeJsonCache(LOCAL_POLES_STORAGE_KEY, localPolesRef.current);
+
+    // 2. Optimistically update local state immediately
     setPoles(prevPoles => prevPoles.filter(p => p.id.toLowerCase() !== cleanId && p.code.toLowerCase() !== cleanId));
     setSpans(prevSpans => prevSpans.filter(s => s.fromPoleId.toLowerCase() !== cleanId && s.toPoleId.toLowerCase() !== cleanId));
 
-    // 2. Add to deletion ledger
-    deletedPoleIdsRef.current.add(cleanId);
-    deletedPoleIdsRef.current.add(poleId);
-
-    // 3. Persist deletion to Cloud Firestore
-    try {
-      await deletePoleFromCloud(poleId);
-      await saveAppStateToCloud({
-        deletedPoleIds: Array.from(deletedPoleIdsRef.current)
-      });
-    } catch (err) {
-      console.error('Error deleting pole in Cloud Firestore:', err);
-    }
-
-    // 4. Notify local backend
-    try {
-      await fetch(`/api/poles/${encodeURIComponent(poleId)}`, { method: 'DELETE' });
-    } catch (err) {}
+    // 3. Persist deletion in parallel to local backend and Cloud Firestore
+    await Promise.allSettled([
+      fetch(`/api/poles/${encodeURIComponent(poleId)}`, {
+        method: 'DELETE',
+        keepalive: true
+      }).catch(() => {}),
+      (async () => {
+        try {
+          await deletePoleFromCloud(poleId);
+          await saveAppStateToCloud({
+            deletedPoleIds: Array.from(deletedPoleIdsRef.current)
+          });
+        } catch (err) {
+          console.warn('Cloud Firestore sync deferred for pole deletion:', err);
+        }
+      })()
+    ]);
   };
 
   const syncPoleInRefs = (updatedPole: PoleData) => {
+    localPolesRef.current = [
+      updatedPole,
+      ...localPolesRef.current.filter(p => p.id !== updatedPole.id)
+    ];
+    writeJsonCache(LOCAL_POLES_STORAGE_KEY, localPolesRef.current);
     basePolesRef.current = basePolesRef.current.map(p => p.id === updatedPole.id ? updatedPole : p);
     const existsInCloud = cloudPolesRef.current.some(p => p.id === updatedPole.id);
     cloudPolesRef.current = existsInCloud
@@ -1067,23 +1284,20 @@ export default function App() {
 
     // 1. Sync refs & optimistic state update
     syncPoleInRefs(sanitizedPole);
-    setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
+    recomputeMergedState();
 
-    // 2. Persist to Cloud Firestore
-    try {
-      await savePoleToCloud(sanitizedPole);
-    } catch (err) {
-      console.error('Error updating pole in Cloud Firestore:', err);
-    }
-
-    // 3. Notify local backend
-    try {
-      await fetch(`/api/poles/${encodeURIComponent(sanitizedPole.id)}`, {
+    // 2. Persist in parallel to local backend & Cloud Firestore
+    await Promise.allSettled([
+      fetch(`/api/poles/${encodeURIComponent(sanitizedPole.id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sanitizedPole)
-      });
-    } catch (err) {}
+        body: JSON.stringify(sanitizedPole),
+        keepalive: true
+      }).catch(() => {}),
+      savePoleToCloud(sanitizedPole).catch((err) => {
+        console.warn('Cloud Firestore sync deferred for pole update:', err);
+      })
+    ]);
   };
 
   const handleUpdateClearance = async (poleId: string, newDistance: number) => {
@@ -1103,24 +1317,22 @@ export default function App() {
     };
 
     syncPoleInRefs(updatedPole);
-    setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
+    recomputeMergedState();
 
-    try {
-      await savePoleToCloud(updatedPole);
-    } catch (err) {
-      console.error('Error updating clearance in Cloud Firestore:', err);
-    }
-
-    try {
-      await fetch(`/api/poles/${poleId}`, {
+    await Promise.allSettled([
+      fetch(`/api/poles/${encodeURIComponent(poleId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           clearanceDistanceMeters: newDistance,
           clearanceStatus: updatedStatus
-        })
-      });
-    } catch (err) {}
+        }),
+        keepalive: true
+      }).catch(() => {}),
+      savePoleToCloud(updatedPole).catch((err) => {
+        console.warn('Error updating clearance in Cloud Firestore:', err);
+      })
+    ]);
   };
 
   const handleSubmitInspection = async (poleId: string, inspection: InspectionRecord) => {
@@ -1140,21 +1352,19 @@ export default function App() {
     };
 
     syncPoleInRefs(updatedPole);
-    setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
+    recomputeMergedState();
 
-    try {
-      await savePoleToCloud(updatedPole);
-    } catch (err) {
-      console.error('Error submitting inspection to Cloud Firestore:', err);
-    }
-
-    try {
-      await fetch(`/api/poles/${poleId}/inspections`, {
+    await Promise.allSettled([
+      fetch(`/api/poles/${encodeURIComponent(poleId)}/inspections`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(inspection)
-      });
-    } catch (err) {}
+        body: JSON.stringify(inspection),
+        keepalive: true
+      }).catch(() => {}),
+      savePoleToCloud(updatedPole).catch((err) => {
+        console.warn('Error submitting inspection to Cloud Firestore:', err);
+      })
+    ]);
   };
 
   const handleCreateSpk = async (newSpk: MaintenanceWorkOrder) => {
@@ -1261,23 +1471,23 @@ export default function App() {
       inspectionHistory: []
     };
 
+    localPolesRef.current = [newPole, ...localPolesRef.current];
+    writeJsonCache(LOCAL_POLES_STORAGE_KEY, localPolesRef.current);
     basePolesRef.current = [newPole, ...basePolesRef.current];
     cloudPolesRef.current = [newPole, ...cloudPolesRef.current];
-    setPoles(mergePolesWithCloud(basePolesRef.current, cloudPolesRef.current, deletedPoleIdsRef.current));
+    recomputeMergedState();
 
-    try {
-      await savePoleToCloud(newPole);
-    } catch (err) {
-      console.error('Error saving new pole to Cloud Firestore:', err);
-    }
-
-    try {
-      await fetch('/api/poles', {
+    await Promise.allSettled([
+      fetch('/api/poles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newPole)
-      });
-    } catch (err) {}
+        body: JSON.stringify(newPole),
+        keepalive: true
+      }).catch(() => {}),
+      savePoleToCloud(newPole).catch((err) => {
+        console.warn('Error saving new pole to Cloud Firestore:', err);
+      })
+    ]);
 
     setShowAddPoleModal(false);
     handleSelectTab('map');

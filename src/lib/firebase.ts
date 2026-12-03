@@ -41,6 +41,13 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isQuotaExceededError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  if (code === 'resource-exhausted') return true;
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return msg.includes('quota limit exceeded') || msg.includes('quota exceeded') || msg.includes('resource-exhausted');
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
@@ -126,6 +133,10 @@ export function subscribeToPoles(onUpdate: (poles: PoleData[]) => void, onError?
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -144,6 +155,10 @@ export function subscribeToSpans(onUpdate: (spans: CableSpan[]) => void, onError
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -162,6 +177,10 @@ export function subscribeToSpks(onUpdate: (spks: MaintenanceWorkOrder[]) => void
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -180,6 +199,10 @@ export function subscribeToUsers(onUpdate: (users: UserAccount[]) => void, onErr
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -200,6 +223,10 @@ export function subscribeToRowTrees(onUpdate: (trees: RowTreeInspection[]) => vo
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -218,6 +245,10 @@ export function subscribeToAppState(onUpdate: (state: AppSyncState | null) => vo
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -240,6 +271,10 @@ export function subscribeToKmzUploadHistory(
     },
     (error) => {
       if (onError) onError(error);
+      if (isQuotaExceededError(error)) {
+        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -655,12 +690,19 @@ export async function ensureAllGreenBaselineInCloud(force: boolean = false): Pro
   const stateRef = doc(db, 'app_state', 'global');
   if (!force) {
     try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem('grow_baseline_all_green_v1') === 'true') {
+        return false;
+      }
       const stateSnap = await getDocFromServer(stateRef);
       if (stateSnap.exists() && stateSnap.data()?.baselineAllGreenV1 === true) {
+        try {
+          localStorage.setItem('grow_baseline_all_green_v1', 'true');
+        } catch {}
         return false;
       }
     } catch {
-      // Proceed to check/normalize or retry cleanly if offline
+      // Do not trigger full-collection reads when offline or over quota
+      return false;
     }
   }
 

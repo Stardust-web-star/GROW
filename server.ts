@@ -244,6 +244,27 @@ app.delete('/api/poles/:id', (req, res) => {
   res.json({ success: true, message: `Tiang ${id} berhasil dihapus dari sistem GIS.` });
 });
 
+function resolveServerPoleAliases(idOrCode?: string): string[] {
+  const key = (idOrCode || '').trim().toLowerCase();
+  if (!key) return [];
+  const matched = polesDatabase.find(
+    (p) => (p.id && p.id.trim().toLowerCase() === key) || (p.code && p.code.trim().toLowerCase() === key)
+  );
+  return Array.from(
+    new Set([key, matched?.id?.trim().toLowerCase(), matched?.code?.trim().toLowerCase()].filter(Boolean) as string[])
+  );
+}
+
+function isServerSpanMatchingPair(s: CableSpan, fromAliases: string[], toAliases: string[]): boolean {
+  if (fromAliases.length === 0 || toAliases.length === 0) return false;
+  const sFrom = (s.fromPoleId || '').trim().toLowerCase();
+  const sTo = (s.toPoleId || '').trim().toLowerCase();
+  return (
+    (fromAliases.includes(sFrom) && toAliases.includes(sTo)) ||
+    (fromAliases.includes(sTo) && toAliases.includes(sFrom))
+  );
+}
+
 // Cable Spans CRUD Routes
 app.post('/api/spans', (req, res) => {
   const newSpan = req.body as CableSpan;
@@ -255,29 +276,48 @@ app.post('/api/spans', (req, res) => {
     newSpan.id = `SPAN-USER-${Date.now()}`;
   }
 
-  // Check if span already exists between these two poles
-  const existingIndex = spansDatabase.findIndex(s => 
-    (s.fromPoleId === newSpan.fromPoleId && s.toPoleId === newSpan.toPoleId) ||
-    (s.fromPoleId === newSpan.toPoleId && s.toPoleId === newSpan.fromPoleId)
+  const targetId = newSpan.id.trim().toLowerCase();
+  const fromAliases = resolveServerPoleAliases(newSpan.fromPoleId);
+  const toAliases = resolveServerPoleAliases(newSpan.toPoleId);
+
+  const hadExisting = spansDatabase.some(
+    (s) => (s.id || '').trim().toLowerCase() === targetId || isServerSpanMatchingPair(s, fromAliases, toAliases)
   );
 
-  if (existingIndex !== -1) {
-    spansDatabase[existingIndex] = { ...spansDatabase[existingIndex], ...newSpan };
-    saveMasterData();
-    return res.json({ success: true, span: spansDatabase[existingIndex], updated: true });
-  }
+  spansDatabase = spansDatabase.filter(
+    (s) => (s.id || '').trim().toLowerCase() !== targetId && !isServerSpanMatchingPair(s, fromAliases, toAliases)
+  );
 
-  spansDatabase.push(newSpan);
+  spansDatabase.unshift(newSpan);
   saveMasterData();
-  res.status(201).json({ success: true, span: newSpan, created: true });
+  res.status(hadExisting ? 200 : 201).json({
+    success: true,
+    span: newSpan,
+    updated: hadExisting,
+    created: !hadExisting
+  });
 });
 
 app.put('/api/spans/:id', (req, res) => {
-  const { id } = req.params;
-  const updatedData = req.body;
+  const decodedId = decodeURIComponent(req.params.id).trim().toLowerCase();
+  const updatedData = req.body as Partial<CableSpan>;
 
-  const index = spansDatabase.findIndex(s => s.id === id);
+  const index = spansDatabase.findIndex((s) => (s.id || '').trim().toLowerCase() === decodedId);
   if (index === -1) {
+    const fromAliases = resolveServerPoleAliases(updatedData.fromPoleId);
+    const toAliases = resolveServerPoleAliases(updatedData.toPoleId);
+    const pairIndex = spansDatabase.findIndex((s) => isServerSpanMatchingPair(s, fromAliases, toAliases));
+    if (pairIndex !== -1) {
+      spansDatabase[pairIndex] = { ...spansDatabase[pairIndex], ...updatedData };
+      saveMasterData();
+      return res.json({ success: true, span: spansDatabase[pairIndex] });
+    }
+    if (updatedData.fromPoleId && updatedData.toPoleId) {
+      const inserted = { ...updatedData, id: updatedData.id || req.params.id } as CableSpan;
+      spansDatabase.unshift(inserted);
+      saveMasterData();
+      return res.json({ success: true, span: inserted });
+    }
     return res.status(404).json({ error: 'Bentangan kabel tidak ditemukan' });
   }
 
@@ -289,22 +329,18 @@ app.put('/api/spans/:id', (req, res) => {
 app.delete('/api/spans/:id', (req, res) => {
   const { id } = req.params;
   const decodedId = decodeURIComponent(id).trim().toLowerCase();
-  const fromPoleId = req.query.from ? decodeURIComponent(String(req.query.from)).trim().toLowerCase() : undefined;
-  const toPoleId = req.query.to ? decodeURIComponent(String(req.query.to)).trim().toLowerCase() : undefined;
+  const rawFrom = req.query.from ? decodeURIComponent(String(req.query.from)).trim() : undefined;
+  const rawTo = req.query.to ? decodeURIComponent(String(req.query.to)).trim() : undefined;
+  const fromAliases = resolveServerPoleAliases(rawFrom);
+  const toAliases = resolveServerPoleAliases(rawTo);
 
-  const initialLength = spansDatabase.length;
-
-  spansDatabase = spansDatabase.filter(s => {
+  spansDatabase = spansDatabase.filter((s) => {
     const sId = (s.id || '').trim().toLowerCase();
     if (sId === decodedId) {
       return false;
     }
-    if (fromPoleId && toPoleId) {
-      const sFrom = (s.fromPoleId || '').trim().toLowerCase();
-      const sTo = (s.toPoleId || '').trim().toLowerCase();
-      if ((sFrom === fromPoleId && sTo === toPoleId) || (sFrom === toPoleId && sTo === fromPoleId)) {
-        return false;
-      }
+    if (isServerSpanMatchingPair(s, fromAliases, toAliases)) {
+      return false;
     }
     return true;
   });
