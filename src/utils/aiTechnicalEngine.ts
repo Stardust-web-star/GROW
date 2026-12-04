@@ -1,5 +1,10 @@
-import { PoleData, AiAnalysisResult } from '../types';
+import { PoleData, CableSpan, AiAnalysisResult } from '../types';
 import { calculatePlnEnsAnalysis, PLN_STANDARD_CONSTANTS } from './ensCalculator';
+import {
+  calculateNetworkHealthMetrics,
+  isPoleCritical,
+  isPoleRowViolation
+} from './networkHealth';
 
 /**
  * Client & Server Shared PLN Technical Engine
@@ -10,48 +15,39 @@ import { calculatePlnEnsAnalysis, PLN_STANDARD_CONSTANTS } from './ensCalculator
 export function generateLocalAiAnalysis(
   poles: PoleData[],
   customOutageHours: number = PLN_STANDARD_CONSTANTS.DEFAULT_OUTAGE_HOURS,
-  customTariff: number = PLN_STANDARD_CONSTANTS.TARIFF_PER_KWH
+  customTariff: number = PLN_STANDARD_CONSTANTS.TARIFF_PER_KWH,
+  spans: CableSpan[] = []
 ): AiAnalysisResult {
   const ensCalculation = calculatePlnEnsAnalysis(poles, customOutageHours, customTariff);
+  const healthMetrics = calculateNetworkHealthMetrics(poles, spans);
 
-  const criticalPoles = poles.filter(
-    p =>
-      p.physicalCondition === 'Korosi Kritis' ||
-      p.physicalCondition === 'Miring / Retak' ||
-      p.clearanceDistanceMeters < 1.5 ||
-      Boolean(p.autoCriticalByTree)
+  const criticalPoles = poles.filter(isPoleCritical);
+  const rowViolations = poles.filter(isPoleRowViolation).sort(
+    (a, b) => a.clearanceDistanceMeters - b.clearanceDistanceMeters
   );
-  const rowViolations = poles.filter(p => {
-    const minRow = p.type === 'TR' ? 1.0 : p.type === 'TT' ? 5.0 : 3.0;
-    return p.clearanceDistanceMeters < minRow;
-  });
+  const atRiskPoles = poles
+    .filter(p => isPoleRowViolation(p) || p.physicalCondition !== 'Baik')
+    .sort((a, b) => a.clearanceDistanceMeters - b.clearanceDistanceMeters);
 
-  const total = poles.length || 1;
-  const criticalRatio = criticalPoles.length / total;
-  const rowRatio = rowViolations.length / total;
-  
-  // Grid health score (0 - 100%)
-  const healthScore = Math.max(
-    15,
-    Math.min(100, Math.round(100 - (criticalRatio * 120) - (rowRatio * 65)))
-  );
+  const spanSummaryText =
+    healthMetrics.totalSpansCount > 0
+      ? ` dan ${healthMetrics.totalSpansCount.toLocaleString('id-ID')} segmen kabel (${healthMetrics.rowViolationsSpansCount} segmen melanggar ROW / kritis)`
+      : '';
 
   return {
-    gridHealthScore: healthScore,
-    summary: `Analisis sistematis jaringan PLN ULP Baguala berbasis ${poles.length} titik tiang terdata. Ditemukan ${rowViolations.length} pelanggaran jarak aman kabel (ROW) dan ${criticalPoles.length} tiang berkondisi kritis/miring. Estimasi potensi ENS akibat gangguan vegetasi mencapai ${ensCalculation.totalPotentialEnsKwh.toLocaleString('id-ID')} kWh (${ensCalculation.totalPotentialEnsMwh} MWh) dengan potensi kerugian penjualan Rp ${ensCalculation.totalPotentialLossRp.toLocaleString('id-ID')}. Total energi yang berhasil diselamatkan melalui program GROW AI adalah ${ensCalculation.totalSavedEnsKwh.toLocaleString('id-ID')} kWh senilai Rp ${ensCalculation.totalSavedRevenueRp.toLocaleString('id-ID')}.`,
-    criticalPolesCount: criticalPoles.length,
-    rowViolationsCount: rowViolations.length,
+    gridHealthScore: healthMetrics.gridHealthScore,
+    networkHealth: healthMetrics,
+    summary: `Analisis sistematis jaringan PLN ULP Baguala berbasis ${poles.length.toLocaleString('id-ID')} titik tiang${spanSummaryText}. Ditemukan ${healthMetrics.rowViolationsPolesCount} tiang melanggar jarak aman (ROW) dan ${healthMetrics.criticalPolesCount} tiang berkondisi kritis/miring (skor kesehatan tiang ${healthMetrics.poleHealthScore}% & kabel ${healthMetrics.spanHealthScore}%). Estimasi potensi ENS akibat gangguan vegetasi mencapai ${ensCalculation.totalPotentialEnsKwh.toLocaleString('id-ID')} kWh (${ensCalculation.totalPotentialEnsMwh} MWh) dengan potensi kerugian penjualan Rp ${ensCalculation.totalPotentialLossRp.toLocaleString('id-ID')}. Total energi yang berhasil diselamatkan melalui program GROW AI adalah ${ensCalculation.totalSavedEnsKwh.toLocaleString('id-ID')} kWh senilai Rp ${ensCalculation.totalSavedRevenueRp.toLocaleString('id-ID')}.`,
+    criticalPolesCount: healthMetrics.criticalPolesCount,
+    rowViolationsCount: healthMetrics.rowViolationsPolesCount,
     ensAnalysis: ensCalculation,
     riskAssessment: {
-      highRiskPoles: poles
-        .filter(p => p.clearanceDistanceMeters < 3.0 || p.physicalCondition !== 'Baik')
-        .slice(0, 50)
-        .map(p => ({
-          poleId: p.id,
-          location: p.locationName || `Area KMZ (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`,
-          reason: `Jarak kabel ${p.clearanceDistanceMeters}m (${p.clearanceStatus}) & kondisi fisik ${p.physicalCondition}`,
-          riskLevel: p.clearanceDistanceMeters < 1.5 || p.physicalCondition === 'Korosi Kritis' ? 'Kritis' : 'Tinggi'
-        })),
+      highRiskPoles: atRiskPoles.slice(0, 50).map(p => ({
+        poleId: p.id,
+        location: p.locationName || `Area KMZ (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`,
+        reason: `Jarak kabel ${p.clearanceDistanceMeters}m (${p.clearanceStatus}) & kondisi fisik ${p.physicalCondition}`,
+        riskLevel: isPoleCritical(p) ? 'Kritis' : 'Tinggi'
+      })),
       vegetationThreats: rowViolations.slice(0, 50).map(p => ({
         poleId: p.id,
         distance: p.clearanceDistanceMeters,
@@ -63,14 +59,14 @@ export function generateLocalAiAnalysis(
       {
         step: 1,
         title: "Pemberitahuan & Rabas Pohon Darurat (ROW)",
-        description: `Regu Yantek Passo & Baguala melakukan pemangkasan darurat pada ${rowViolations.length} titik tiang dengan jarak kawat < 3m untuk menyelamatkan potensi ENS ${ensCalculation.totalPotentialEnsMwh} MWh.`,
+        description: `Regu Yantek Passo & Baguala melakukan pemangkasan darurat pada ${healthMetrics.rowViolationsPolesCount} titik tiang dan ${healthMetrics.rowViolationsSpansCount} segmen kabel dengan pelanggaran ROW untuk menyelamatkan potensi ENS ${ensCalculation.totalPotentialEnsMwh} MWh.`,
         assignedUnit: "Regu Rabas ULP Baguala",
         targetDays: 2
       },
       {
         step: 2,
         title: "Peninggian Travers & Penggantian Tiang Miring",
-        description: `Penggantian dan perkuatan pondasi pada ${criticalPoles.length} tiang beton kritis/miring di jalur utama Passo & Lateri guna mencegah tiang roboh.`,
+        description: `Penggantian dan perkuatan pondasi pada ${healthMetrics.criticalPolesCount} tiang kritis serta perbaikan ${healthMetrics.criticalSpansCount} bentangan kabel kritis di jalur utama Passo & Lateri.`,
         assignedUnit: "Tim Pemeliharaan Konstruksi",
         targetDays: 5
       },
@@ -86,7 +82,7 @@ export function generateLocalAiAnalysis(
       poleId: p.id,
       locationName: p.locationName || `Feeder ${p.feeder} (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`,
       issueType: `Rabas Pohon & Penataan Kabel (${p.clearanceStatus})`,
-      priority: p.clearanceDistanceMeters < 1.5 ? 'Kritis' : 'Tinggi',
+      priority: isPoleCritical(p) ? 'Kritis' : 'Tinggi',
       assignedTeam: `Tim Yantek Regu ${idx % 2 === 0 ? 'A Passo' : 'B Waiheru'}`,
       aiRecommendation: `Prioritas pemangkasan vegetasi pada ${p.locationName || p.feeder}. Pertahankan batas jarak aman minimum 3.0 Meter sesuai Permen ESDM No. 13/2021 & SPLN.`
     }))

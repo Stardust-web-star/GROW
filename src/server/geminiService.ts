@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
-import { PoleData, AiAnalysisResult } from "../types/index.js";
+import { PoleData, CableSpan, AiAnalysisResult } from "../types/index.js";
 import { calculatePlnEnsAnalysis } from "../utils/ensCalculator.js";
+import { calculateNetworkHealthMetrics, isPoleCritical } from "../utils/networkHealth.js";
 
 const GEMINI_MODEL = "gemini-4-hydrogen";
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes server cache
@@ -72,38 +73,47 @@ function getPoleSeverityScore(p: PoleData): number {
   return score - p.clearanceDistanceMeters;
 }
 
-function buildDatasetFingerprint(poles: PoleData[], criticalCount: number, rowCount: number): string {
+function buildDatasetFingerprint(
+  poles: PoleData[],
+  spans: CableSpan[],
+  criticalCount: number,
+  rowCount: number,
+  spanCriticalCount: number,
+  spanRowCount: number
+): string {
   const firstId = poles[0]?.id ?? "none";
   const lastId = poles[poles.length - 1]?.id ?? "none";
-  return `${poles.length}:${criticalCount}:${rowCount}:${firstId}:${lastId}`;
+  return `${poles.length}:${spans.length}:${criticalCount}:${rowCount}:${spanCriticalCount}:${spanRowCount}:${firstId}:${lastId}`;
 }
 
 function buildDeterministicAnalysis(
   poles: PoleData[],
+  spans: CableSpan[],
   ensCalculation: ReturnType<typeof calculatePlnEnsAnalysis>
 ): AiAnalysisResult {
-  const criticalPoles = poles.filter(
-    (p) => p.physicalCondition === "Korosi Kritis" || p.physicalCondition === "Miring / Retak"
-  );
+  const healthMetrics = calculateNetworkHealthMetrics(poles, spans);
+  const criticalPoles = poles.filter(isPoleCritical);
   const rowViolations = poles.filter((p) => p.clearanceDistanceMeters < getMinSafeClearance(p.type));
-  const total = poles.length || 1;
-  const criticalRatio = criticalPoles.length / total;
-  const rowRatio = rowViolations.length / total;
-  const health = Math.max(15, Math.min(100, Math.round(100 - criticalRatio * 120 - rowRatio * 65)));
 
   const sortedAtRisk = poles
-    .filter((p) => p.clearanceDistanceMeters < 3.0 || p.physicalCondition !== "Baik")
+    .filter((p) => p.clearanceDistanceMeters < 3.0 || p.physicalCondition !== "Baik" || Boolean(p.autoCriticalByTree))
     .sort((a, b) => getPoleSeverityScore(b) - getPoleSeverityScore(a));
 
   const sortedRow = poles
-    .filter((p) => p.clearanceDistanceMeters < 3.0)
+    .filter((p) => p.clearanceDistanceMeters < 3.0 || Boolean(p.autoCriticalByTree))
     .sort((a, b) => a.clearanceDistanceMeters - b.clearanceDistanceMeters);
 
+  const spanSummaryText =
+    healthMetrics.totalSpansCount > 0
+      ? ` dan ${healthMetrics.totalSpansCount.toLocaleString("id-ID")} segmen kabel (${healthMetrics.rowViolationsSpansCount} segmen melanggar ROW / kritis)`
+      : "";
+
   return {
-    gridHealthScore: health,
-    summary: `Analisis sistematis jaringan PLN ULP Baguala berbasis ${poles.length} titik tiang terdata. Ditemukan ${rowViolations.length} pelanggaran jarak aman kabel (ROW) dan ${criticalPoles.length} tiang berkondisi kritis/miring. Estimasi potensi ENS akibat gangguan vegetasi mencapai ${ensCalculation.totalPotentialEnsKwh.toLocaleString("id-ID")} kWh (${ensCalculation.totalPotentialEnsMwh} MWh) dengan potensi kerugian penjualan Rp ${ensCalculation.totalPotentialLossRp.toLocaleString("id-ID")}.`,
-    criticalPolesCount: criticalPoles.length,
-    rowViolationsCount: rowViolations.length,
+    gridHealthScore: healthMetrics.gridHealthScore,
+    networkHealth: healthMetrics,
+    summary: `Analisis sistematis jaringan PLN ULP Baguala berbasis ${poles.length.toLocaleString("id-ID")} titik tiang${spanSummaryText}. Ditemukan ${healthMetrics.rowViolationsPolesCount} tiang melanggar jarak aman (ROW) dan ${healthMetrics.criticalPolesCount} tiang berkondisi kritis/miring (skor kesehatan tiang ${healthMetrics.poleHealthScore}% & kabel ${healthMetrics.spanHealthScore}%). Estimasi potensi ENS akibat gangguan vegetasi mencapai ${ensCalculation.totalPotentialEnsKwh.toLocaleString("id-ID")} kWh (${ensCalculation.totalPotentialEnsMwh} MWh) dengan potensi kerugian penjualan Rp ${ensCalculation.totalPotentialLossRp.toLocaleString("id-ID")}.`,
+    criticalPolesCount: healthMetrics.criticalPolesCount,
+    rowViolationsCount: healthMetrics.rowViolationsPolesCount,
     ensAnalysis: ensCalculation,
     riskAssessment: {
       highRiskPoles: sortedAtRisk.slice(0, 50).map((p) => ({
@@ -111,7 +121,7 @@ function buildDeterministicAnalysis(
         location: p.locationName || `Feeder ${p.feeder} (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`,
         reason: `Jarak kabel ${p.clearanceDistanceMeters}m (${p.clearanceStatus}) & kondisi tiang ${p.physicalCondition}`,
         riskLevel:
-          p.clearanceDistanceMeters < 1.5 || p.physicalCondition === "Korosi Kritis"
+          isPoleCritical(p)
             ? "Kritis"
             : "Tinggi",
       })),
@@ -126,14 +136,14 @@ function buildDeterministicAnalysis(
       {
         step: 1,
         title: "Pemberitahuan & Rabas Pohon Darurat (ROW)",
-        description: `Regu Yantek & Tim ROW melakukan pemangkasan dahan pohon pada ${rowViolations.length} titik tiang berisiko < 3.0m untuk menekan potensi ENS ${ensCalculation.totalPotentialEnsMwh} MWh.`,
+        description: `Regu Yantek & Tim ROW melakukan pemangkasan dahan pohon pada ${healthMetrics.rowViolationsPolesCount} titik tiang dan ${healthMetrics.rowViolationsSpansCount} segmen kabel berisiko ROW untuk menekan potensi ENS ${ensCalculation.totalPotentialEnsMwh} MWh.`,
         assignedUnit: "Regu Rabas ULP Baguala",
         targetDays: 2,
       },
       {
         step: 2,
         title: "Peninggian Travers & Penggantian Tiang Miring",
-        description: `Penguatan pondasi dan penataan tiang pada ${criticalPoles.length} tiang beton yang miring/korosi kritis di jalur utama Passo, Waiheru, dan Lateri.`,
+        description: `Penguatan pondasi dan penataan tiang pada ${criticalPoles.length} tiang kritis serta perbaikan ${healthMetrics.criticalSpansCount} segmen kabel kritis di jalur utama Passo, Waiheru, dan Lateri.`,
         assignedUnit: "Tim Pemeliharaan Konstruksi",
         targetDays: 5,
       },
@@ -150,20 +160,29 @@ function buildDeterministicAnalysis(
       poleId: p.id,
       locationName: p.locationName || `Feeder ${p.feeder} (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`,
       issueType: `Rabas Pohon & Penataan Kabel (${p.clearanceStatus})`,
-      priority: p.clearanceDistanceMeters < 1.5 ? "Kritis" : "Tinggi",
+      priority: isPoleCritical(p) ? "Kritis" : "Tinggi",
       assignedTeam: `Tim Yantek Regu ${idx % 2 === 0 ? "A Passo" : "B Waiheru"}`,
-      aiRecommendation: `Prioritas pemangkasan vegetasi pada ${p.locationName || p.feeder}. Pertahankan jarak bebas aman minimal 3.0 Meter sesuai Permen ESDM No. 13/2021 & SPLN.`,
+      aiRecommendation: `Prioritas pemangkasan vegetasi pada ${p.locationName || p.feeder}. Pertahankan jarak bebas aman minimum 3.0 Meter sesuai Permen ESDM No. 13/2021 & SPLN.`,
     })),
   };
 }
 
-export async function analyzePoleDataWithGemini(poles: PoleData[]): Promise<AiAnalysisResult> {
+export async function analyzePoleDataWithGemini(
+  poles: PoleData[],
+  spans: CableSpan[] = []
+): Promise<AiAnalysisResult> {
   const ensCalculation = calculatePlnEnsAnalysis(poles);
-  const criticalCount = poles.filter(
-    (p) => p.physicalCondition === "Korosi Kritis" || p.physicalCondition === "Miring / Retak"
-  ).length;
-  const rowCount = poles.filter((p) => p.clearanceDistanceMeters < getMinSafeClearance(p.type)).length;
-  const fingerprint = buildDatasetFingerprint(poles, criticalCount, rowCount);
+  const healthMetrics = calculateNetworkHealthMetrics(poles, spans);
+  const criticalCount = healthMetrics.criticalPolesCount;
+  const rowCount = healthMetrics.rowViolationsPolesCount;
+  const fingerprint = buildDatasetFingerprint(
+    poles,
+    spans,
+    criticalCount,
+    rowCount,
+    healthMetrics.criticalSpansCount,
+    healthMetrics.rowViolationsSpansCount
+  );
 
   // Return fresh cached analysis when dataset has not changed
   if (
@@ -173,6 +192,8 @@ export async function analyzePoleDataWithGemini(poles: PoleData[]): Promise<AiAn
   ) {
     return {
       ...cachedAnalysis.result,
+      gridHealthScore: healthMetrics.gridHealthScore,
+      networkHealth: healthMetrics,
       ensAnalysis: ensCalculation,
     };
   }
@@ -189,7 +210,7 @@ export async function analyzePoleDataWithGemini(poles: PoleData[]): Promise<AiAn
 
     // If API key is absent or rate-limit cooldown is active, serve deterministic fallback smoothly
     if (!ai || now < rateLimitCooldownUntil) {
-      const fallback = buildDeterministicAnalysis(poles, ensCalculation);
+      const fallback = buildDeterministicAnalysis(poles, spans, ensCalculation);
       cachedAnalysis = { fingerprint, timestamp: now, result: fallback };
       return fallback;
     }
@@ -229,6 +250,8 @@ export async function analyzePoleDataWithGemini(poles: PoleData[]): Promise<AiAn
 
     const aggregatePayload = {
       totalPoles: poles.length,
+      totalSpans: spans.length,
+      networkHealth: healthMetrics,
       conditionCounts,
       rowViolationsTotal: rowCount,
       rowUnder3mTotal: poles.filter((p) => p.clearanceDistanceMeters < 3.0).length,
@@ -251,12 +274,12 @@ ACUAN RESMI BATAS JARAK AMAN MINIMUM (ROW) PERMEN ESDM NO. 13/2021:
 3. SUTT / SUTET (150kV-500kV): Minimal 5.0 s.d 9+ Meter.
 
 STANDAR ENS PLN (SPLN 68-1B:1986 & Kepdir PLN 0687.K/DIR/2019, Tarif Rp 1.444,70/kWh):
-Data Agregat & Sampel Prioritas Tertinggi (${priorityPoles.length} dari ${poles.length} tiang):
+Data Agregat & Sampel Prioritas Tertinggi (${priorityPoles.length} dari ${poles.length} tiang & ${spans.length} segmen kabel):
 ${JSON.stringify(aggregatePayload)}
 
 Tugas analisis ringkas & akurat dalam Bahasa Indonesia:
-1. Hitung gridHealthScore (0-100) berdasarkan proporsi pelanggaran ROW (${rowCount}) & tiang kritis (${criticalCount}) terhadap total ${poles.length} tiang.
-2. Buat summary eksekutif yang menyertakan dampak ENS (${ensCalculation.totalPotentialEnsKwh} kWh / Rp ${ensCalculation.totalPotentialLossRp.toLocaleString("id-ID")}) dan langkah mitigasi utama.
+1. Gunakan gridHealthScore = ${healthMetrics.gridHealthScore} berdasarkan kondisi ROW & fisik ${poles.length} tiang (${healthMetrics.safePolesCount} aman, ${healthMetrics.rowViolationsPolesCount} pelanggaran ROW, ${healthMetrics.criticalPolesCount} kritis) dan ${spans.length} segmen kabel (${healthMetrics.safeSpansCount} aman, ${healthMetrics.rowViolationsSpansCount} pelanggaran ROW, ${healthMetrics.criticalSpansCount} kritis).
+2. Buat summary eksekutif yang menyertakan kondisi ROW tiang & kabel, dampak ENS (${ensCalculation.totalPotentialEnsKwh} kWh / Rp ${ensCalculation.totalPotentialLossRp.toLocaleString("id-ID")}), dan langkah mitigasi utama.
 3. Isi highRiskPoles (maks 15 item terparah dari sampel prioritas), vegetationThreats (maks 15 item terdekat <3m), preventiveActionPlan (3-4 langkah), dan generatedSpkDrafts (maks 12 draf SPK).`;
 
     try {
@@ -358,6 +381,8 @@ Tugas analisis ringkas & akurat dalam Bahasa Indonesia:
       const text = response.text;
       if (text) {
         const parsed = JSON.parse(text) as AiAnalysisResult;
+        parsed.gridHealthScore = healthMetrics.gridHealthScore;
+        parsed.networkHealth = healthMetrics;
         parsed.criticalPolesCount = criticalCount;
         parsed.rowViolationsCount = rowCount;
         parsed.ensAnalysis = ensCalculation;
@@ -376,7 +401,7 @@ Tugas analisis ringkas & akurat dalam Bahasa Indonesia:
       }
     }
 
-    const fallback = buildDeterministicAnalysis(poles, ensCalculation);
+    const fallback = buildDeterministicAnalysis(poles, spans, ensCalculation);
     cachedAnalysis = { fingerprint, timestamp: Date.now(), result: fallback };
     return fallback;
   };

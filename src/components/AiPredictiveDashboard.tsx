@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { PoleData, AiAnalysisResult, MaintenanceWorkOrder } from '../types';
+import { PoleData, CableSpan, AiAnalysisResult, MaintenanceWorkOrder } from '../types';
 import { getApiUrl } from '../utils/apiConfig';
 import { generateLocalAiAnalysis } from '../utils/aiTechnicalEngine';
 import { calculatePlnEnsAnalysis, PLN_STANDARD_CONSTANTS } from '../utils/ensCalculator';
+import { calculateNetworkHealthMetrics } from '../utils/networkHealth';
 import {
   Bot,
   Sparkles,
@@ -30,24 +31,25 @@ import {
 
 interface AiPredictiveDashboardProps {
   poles: PoleData[];
+  spans?: CableSpan[];
   onAutoGenerateSpks: (spkDrafts: Partial<MaintenanceWorkOrder>[]) => void;
 }
 
 export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
   poles,
+  spans = [],
   onAutoGenerateSpks
 }) => {
   const [loading, setLoading] = useState<boolean>(false);
+
+  const healthMetrics = useMemo(
+    () => calculateNetworkHealthMetrics(poles, spans),
+    [poles, spans]
+  );
+
   const datasetSignature = useMemo(() => {
-    const rowCount = poles.filter(p => p.clearanceDistanceMeters < 3.0).length;
-    const critCount = poles.filter(
-      p =>
-        p.physicalCondition !== 'Baik' ||
-        p.clearanceDistanceMeters < 1.5 ||
-        Boolean(p.autoCriticalByTree)
-    ).length;
-    return `${poles.length}:${rowCount}:${critCount}`;
-  }, [poles]);
+    return `v2:${healthMetrics.totalPolesCount}:${healthMetrics.rowViolationsPolesCount}:${healthMetrics.criticalPolesCount}:${healthMetrics.totalSpansCount}:${healthMetrics.rowViolationsSpansCount}:${healthMetrics.criticalSpansCount}`;
+  }, [healthMetrics]);
 
   const [analysis, setAnalysis] = useState<AiAnalysisResult | null>(() => {
     try {
@@ -90,17 +92,55 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
     setError(null);
     fetchedSigRef.current = datasetSignature;
     try {
+      const compactPoles = poles.map(({ photoUrl: _p, photos: _ps, inspectionHistory: _ih, ...rest }) => rest);
+      const compactSpans = spans.map(
+        ({
+          id,
+          fromPoleId,
+          toPoleId,
+          feeder,
+          conductorType,
+          lengthMeters,
+          clearanceMeters,
+          treeDistanceMeters,
+          buildingDistanceMeters,
+          hasViolation,
+          violationType,
+          cableCondition,
+          autoCriticalByTree
+        }) => ({
+          id,
+          fromPoleId,
+          toPoleId,
+          feeder,
+          conductorType,
+          lengthMeters,
+          clearanceMeters,
+          treeDistanceMeters,
+          buildingDistanceMeters,
+          hasViolation,
+          violationType,
+          cableCondition,
+          autoCriticalByTree
+        })
+      );
+
       const res = await fetch(getApiUrl('/api/ai/analyze'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ poles })
+        body: JSON.stringify({ poles: compactPoles, spans: compactSpans })
       });
       if (res.ok) {
         const data = await res.json();
         if (data && data.gridHealthScore !== undefined) {
-          setAnalysis(data);
+          const normalizedData: AiAnalysisResult = {
+            ...data,
+            gridHealthScore: healthMetrics.gridHealthScore,
+            networkHealth: healthMetrics
+          };
+          setAnalysis(normalizedData);
           try {
-            sessionStorage.setItem('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: data }));
+            sessionStorage.setItem('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: normalizedData }));
           } catch (e) {}
           setLoading(false);
           return;
@@ -112,7 +152,7 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
 
     // Client-side Technical Engine Fallback (Guarantees smooth load on Vercel or offline)
     try {
-      const localData = generateLocalAiAnalysis(poles, outageHours, tariffPerKwh);
+      const localData = generateLocalAiAnalysis(poles, outageHours, tariffPerKwh, spans);
       setAnalysis(localData);
       try {
         sessionStorage.setItem('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: localData }));
@@ -187,15 +227,47 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
                 Indeks Kesehatan Jaringan ULP Baguala
               </span>
               <div className="relative flex items-center justify-center">
-                <div className={`text-5xl sm:text-6xl font-black ${
-                  analysis.gridHealthScore >= 80 ? 'text-emerald-600 dark:text-emerald-400' : analysis.gridHealthScore >= 60 ? 'text-amber-500 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'
+                <div className={`text-5xl sm:text-6xl font-black tabular-nums ${
+                  healthMetrics.gridHealthScore >= 75
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : healthMetrics.gridHealthScore >= 60
+                      ? 'text-amber-500 dark:text-amber-400'
+                      : 'text-rose-600 dark:text-rose-400'
                 }`}>
-                  {analysis.gridHealthScore}%
+                  {healthMetrics.gridHealthScore}%
                 </div>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {analysis.gridHealthScore >= 80 ? 'Kondisi Jaringan Sangat Prima' : 'Perlu Tindakan Pemeliharaan Periodik'}
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                {healthMetrics.totalPolesCount + healthMetrics.totalSpansCount === 0
+                  ? 'Belum Ada Data Jaringan'
+                  : healthMetrics.gridHealthScore >= 90
+                    ? 'Kondisi Jaringan Sangat Prima'
+                    : healthMetrics.gridHealthScore >= 75
+                      ? 'Kondisi Jaringan Baik (Pemantauan Rutin)'
+                      : healthMetrics.gridHealthScore >= 60
+                        ? 'Perlu Tindakan Pemeliharaan Periodik'
+                        : 'Kondisi Kritis — Perlu Penanganan Segera'}
               </p>
+              <div className="w-full pt-2.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px]">
+                <div className="bg-slate-50 dark:bg-slate-950/70 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-left">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ROW Tiang Aman</div>
+                  <div className="font-mono font-bold text-slate-900 dark:text-white">
+                    {healthMetrics.safePolesCount.toLocaleString('id-ID')}/{healthMetrics.totalPolesCount.toLocaleString('id-ID')}
+                  </div>
+                  <div className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
+                    {healthMetrics.rowViolationsPolesCount} ROW/Kritis
+                  </div>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-950/70 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-left">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ROW Kabel Aman</div>
+                  <div className="font-mono font-bold text-slate-900 dark:text-white">
+                    {healthMetrics.safeSpansCount.toLocaleString('id-ID')}/{healthMetrics.totalSpansCount.toLocaleString('id-ID')}
+                  </div>
+                  <div className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
+                    {healthMetrics.rowViolationsSpansCount} ROW/Kritis
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* AI Executive Summary */}

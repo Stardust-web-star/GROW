@@ -155,8 +155,25 @@ export interface EnsAnalysisResult {
   };
 }
 
+export interface NetworkHealthMetrics {
+  gridHealthScore: number;
+  poleHealthScore: number;
+  spanHealthScore: number;
+  totalPolesCount: number;
+  safePolesCount: number;
+  warningPolesCount: number;
+  criticalPolesCount: number;
+  rowViolationsPolesCount: number;
+  totalSpansCount: number;
+  safeSpansCount: number;
+  warningSpansCount: number;
+  criticalSpansCount: number;
+  rowViolationsSpansCount: number;
+}
+
 export interface AiAnalysisResult {
   gridHealthScore: number;
+  networkHealth?: NetworkHealthMetrics;
   summary: string;
   criticalPolesCount: number;
   rowViolationsCount: number;

@@ -829,7 +829,11 @@ app.post('/api/ai/analyze', async (req, res) => {
       Array.isArray(req.body?.poles) && req.body.poles.length > 0
         ? (req.body.poles as PoleData[])
         : polesDatabase;
-    const result = await analyzePoleDataWithGemini(targetPoles);
+    const targetSpans =
+      Array.isArray(req.body?.spans)
+        ? (req.body.spans as CableSpan[])
+        : spansDatabase;
+    const result = await analyzePoleDataWithGemini(targetPoles, targetSpans);
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Gagal menjalankan analisis AI' });

@@ -3114,6 +3114,7 @@ export default function App() {
           >
             <AiPredictiveDashboard
               poles={effectivePoles}
+              spans={effectiveSpans}
               onAutoGenerateSpks={handleAutoGenerateSpksFromAi}
             />
           </div>
