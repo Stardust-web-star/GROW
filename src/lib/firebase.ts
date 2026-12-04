@@ -340,43 +340,107 @@ export async function savePoleToCloud(pole: PoleData) {
 export async function savePolesBatchToCloud(poles: PoleData[]) {
   if (!poles || poles.length === 0) return;
   const path = 'poles';
+  const MAX_BATCH_DOCS = 100;
+  const MAX_BATCH_BYTES = 1_500_000;
   try {
     const nowIso = new Date().toISOString();
-    const BATCH_LIMIT = 150;
-    for (let i = 0; i < poles.length; i += BATCH_LIMIT) {
-      const batch = writeBatch(db);
-      const chunk = poles.slice(i, i + BATCH_LIMIT);
-      for (const pole of chunk) {
-        const cleanId = (pole.id || `POLE-${Date.now()}`)
-          .trim()
-          .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
-          .slice(0, 128);
-        const cleanPhotos = (Array.isArray(pole.photos) ? pole.photos : [])
-          .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
-          .slice(0, 5);
-        const cleanPhotoUrl =
-          typeof pole.photoUrl === 'string' && pole.photoUrl.length > 0 && pole.photoUrl.length <= 500000
-            ? pole.photoUrl
-            : cleanPhotos[0];
+    const preparedDocs: Array<{ id: string; data: Record<string, any>; bytes: number }> = [];
 
-        const dataToSave = sanitizeForFirestore({
-          ...pole,
-          id: cleanId,
-          code: String(pole.code || cleanId).slice(0, 128),
-          feeder: String(pole.feeder || 'FEEDER PASSO').slice(0, 128),
-          lat: Number(pole.lat),
-          lng: Number(pole.lng),
-          locationName: pole.locationName ? String(pole.locationName).slice(0, 256) : undefined,
-          notes: pole.notes ? String(pole.notes).slice(0, 2000) : undefined,
-          photoUrl: cleanPhotoUrl,
-          photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
-          updatedAt: nowIso
-        });
-        batch.set(doc(db, 'poles', cleanId), dataToSave, { merge: true });
+    for (const pole of poles) {
+      const cleanId = (pole.id || `POLE-${Date.now()}`)
+        .trim()
+        .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+        .slice(0, 128);
+      const cleanPhotos = (Array.isArray(pole.photos) ? pole.photos : [])
+        .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+        .slice(0, 5);
+      const cleanPhotoUrl =
+        typeof pole.photoUrl === 'string' && pole.photoUrl.length > 0 && pole.photoUrl.length <= 500000
+          ? pole.photoUrl
+          : cleanPhotos[0];
+
+      let dataToSave: Record<string, any> = sanitizeForFirestore({
+        ...pole,
+        id: cleanId,
+        code: String(pole.code || cleanId).slice(0, 128),
+        feeder: String(pole.feeder || 'FEEDER PASSO').slice(0, 128),
+        lat: Number(pole.lat),
+        lng: Number(pole.lng),
+        locationName: pole.locationName ? String(pole.locationName).slice(0, 256) : undefined,
+        notes: pole.notes ? String(pole.notes).slice(0, 2000) : undefined,
+        photoUrl: cleanPhotoUrl,
+        photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
+        updatedAt: pole.updatedAt || nowIso
+      });
+
+      let bytes = JSON.stringify(dataToSave).length;
+      if (bytes > 850_000 && Array.isArray(dataToSave.inspectionHistory)) {
+        dataToSave = {
+          ...dataToSave,
+          inspectionHistory: dataToSave.inspectionHistory.map((rec: any) =>
+            rec && typeof rec === 'object' ? sanitizeForFirestore({ ...rec, photoUrl: undefined }) : rec
+          )
+        };
+        bytes = JSON.stringify(dataToSave).length;
       }
-      await batch.commit();
+      if (bytes > 900_000 && cleanPhotos.length > 1) {
+        dataToSave = sanitizeForFirestore({
+          ...dataToSave,
+          photos: cleanPhotos.slice(0, 3),
+          photoUrl: cleanPhotos[0]
+        });
+        bytes = JSON.stringify(dataToSave).length;
+      }
+
+      preparedDocs.push({ id: cleanId, data: dataToSave, bytes });
     }
-    console.log(`[Firestore Sync] ✅ Batch saved ${poles.length} poles to cloud.`);
+
+    const chunks: Array<typeof preparedDocs> = [];
+    let currentChunk: typeof preparedDocs = [];
+    let currentBytes = 0;
+    for (const item of preparedDocs) {
+      if (
+        currentChunk.length > 0 &&
+        (currentChunk.length >= MAX_BATCH_DOCS || currentBytes + item.bytes > MAX_BATCH_BYTES)
+      ) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentBytes = 0;
+      }
+      currentChunk.push(item);
+      currentBytes += item.bytes;
+    }
+    if (currentChunk.length > 0) chunks.push(currentChunk);
+
+    for (const chunk of chunks) {
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.set(doc(db, 'poles', item.id), item.data, { merge: true });
+        }
+        await batch.commit();
+      } catch (chunkErr) {
+        if (isQuotaExceededError(chunkErr)) {
+          throw chunkErr;
+        }
+        // Fallback to individual writes so one oversized document never blocks the rest
+        let anySucceeded = false;
+        let lastErr: unknown = chunkErr;
+        for (const item of chunk) {
+          try {
+            await setDoc(doc(db, 'poles', item.id), item.data, { merge: true });
+            anySucceeded = true;
+          } catch (docErr) {
+            lastErr = docErr;
+            if (isQuotaExceededError(docErr)) throw docErr;
+          }
+        }
+        if (!anySucceeded) {
+          throw lastErr;
+        }
+      }
+    }
+    console.log(`[Firestore Sync] ✅ Batch saved ${poles.length} poles to cloud (${chunks.length} chunks).`);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -639,47 +703,108 @@ export async function deleteRowTreesBatchFromCloud(treeIds: string[]) {
 export async function saveRowTreesBatchToCloud(trees: RowTreeInspection[]) {
   if (!trees || trees.length === 0) return;
   const path = 'row_trees';
+  const MAX_BATCH_DOCS = 100;
+  const MAX_BATCH_BYTES = 1_500_000;
   try {
     const nowIso = new Date().toISOString();
-    const BATCH_LIMIT = 350;
-    for (let i = 0; i < trees.length; i += BATCH_LIMIT) {
-      const batch = writeBatch(db);
-      const chunk = trees.slice(i, i + BATCH_LIMIT);
-      for (const tree of chunk) {
-        const cleanId = (tree.id || `TREE-KMZ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
-          .trim()
-          .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
-          .slice(0, 128);
-        const beforeList = (Array.isArray(tree.evidenSebelumList) ? tree.evidenSebelumList : [])
-          .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
-          .slice(0, 5);
-        const afterList = (Array.isArray(tree.evidenSesudahList) ? tree.evidenSesudahList : [])
-          .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
-          .slice(0, 5);
+    const preparedDocs: Array<{ id: string; data: Record<string, any>; bytes: number }> = [];
 
-        const dataToSave = sanitizeForFirestore({
-          id: cleanId,
-          waktu: String(tree.waktu || nowIso).slice(0, 64),
-          penyulang: String(tree.penyulang || '-').slice(0, 128),
-          section: String(tree.section || '-').slice(0, 256),
-          pohon: String(tree.pohon || '-').slice(0, 128),
-          lat: Number(tree.lat),
-          lng: Number(tree.lng),
-          evidenSebelumList: beforeList,
-          evidenSesudahList: afterList,
-          inspektor: String(tree.inspektor || 'Inspektor 1').slice(0, 64),
-          eksekutor: String(tree.eksekutor || 'Tim Putih').slice(0, 64),
-          keteranganEksekusi: tree.keteranganEksekusi === 'Sudah Eksekusi' ? 'Sudah Eksekusi' : 'Belum Eksekusi',
-          catatan: tree.catatan ? String(tree.catatan).slice(0, 1000) : undefined,
-          createdByUserId: tree.createdByUserId ? String(tree.createdByUserId).slice(0, 64) : undefined,
-          createdAt: String(tree.createdAt || nowIso).slice(0, 64),
-          updatedAt: nowIso
-        });
-        batch.set(doc(db, 'row_trees', cleanId), dataToSave, { merge: true });
-      }
-      await batch.commit();
+    for (const tree of trees) {
+      const cleanId = (tree.id || `TREE-KMZ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+        .trim()
+        .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+        .slice(0, 128);
+      const rawBefore =
+        Array.isArray(tree.evidenSebelumList) && tree.evidenSebelumList.length > 0
+          ? tree.evidenSebelumList
+          : tree.evidenSebelum
+            ? [tree.evidenSebelum]
+            : [];
+      const rawAfter =
+        Array.isArray(tree.evidenSesudahList) && tree.evidenSesudahList.length > 0
+          ? tree.evidenSesudahList
+          : tree.evidenSesudah
+            ? [tree.evidenSesudah]
+            : [];
+
+      const beforeList = rawBefore
+        .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+        .slice(0, 5);
+      const afterList = rawAfter
+        .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 160000)
+        .slice(0, 5);
+
+      const latNum = Number(tree.lat);
+      const lngNum = Number(tree.lng);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) continue;
+
+      const dataToSave = sanitizeForFirestore({
+        id: cleanId,
+        waktu: String(tree.waktu || nowIso).slice(0, 64),
+        penyulang: String(tree.penyulang || '-').slice(0, 128),
+        section: String(tree.section || '-').slice(0, 256),
+        pohon: String(tree.pohon || '-').slice(0, 128),
+        lat: latNum,
+        lng: lngNum,
+        evidenSebelumList: beforeList,
+        evidenSesudahList: afterList,
+        inspektor: String(tree.inspektor || 'Inspektor 1').slice(0, 64),
+        eksekutor: String(tree.eksekutor || 'Tim Putih').slice(0, 64),
+        keteranganEksekusi: tree.keteranganEksekusi === 'Sudah Eksekusi' ? 'Sudah Eksekusi' : 'Belum Eksekusi',
+        catatan: tree.catatan ? String(tree.catatan).slice(0, 1000) : undefined,
+        createdByUserId: tree.createdByUserId ? String(tree.createdByUserId).slice(0, 64) : undefined,
+        createdAt: String(tree.createdAt || nowIso).slice(0, 64),
+        updatedAt: String(tree.updatedAt || nowIso).slice(0, 64)
+      });
+      const bytes = JSON.stringify(dataToSave).length;
+      preparedDocs.push({ id: cleanId, data: dataToSave, bytes });
     }
-    console.log(`[Firestore Sync] 🌳 Batch saved ${trees.length} RowTree points to cloud.`);
+
+    const chunks: Array<typeof preparedDocs> = [];
+    let currentChunk: typeof preparedDocs = [];
+    let currentBytes = 0;
+    for (const item of preparedDocs) {
+      if (
+        currentChunk.length > 0 &&
+        (currentChunk.length >= MAX_BATCH_DOCS || currentBytes + item.bytes > MAX_BATCH_BYTES)
+      ) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentBytes = 0;
+      }
+      currentChunk.push(item);
+      currentBytes += item.bytes;
+    }
+    if (currentChunk.length > 0) chunks.push(currentChunk);
+
+    for (const chunk of chunks) {
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.set(doc(db, 'row_trees', item.id), item.data, { merge: true });
+        }
+        await batch.commit();
+      } catch (chunkErr) {
+        if (isQuotaExceededError(chunkErr)) {
+          throw chunkErr;
+        }
+        let anySucceeded = false;
+        let lastErr: unknown = chunkErr;
+        for (const item of chunk) {
+          try {
+            await setDoc(doc(db, 'row_trees', item.id), item.data, { merge: true });
+            anySucceeded = true;
+          } catch (docErr) {
+            lastErr = docErr;
+            if (isQuotaExceededError(docErr)) throw docErr;
+          }
+        }
+        if (!anySucceeded) {
+          throw lastErr;
+        }
+      }
+    }
+    console.log(`[Firestore Sync] 🌳 Batch saved ${preparedDocs.length} RowTree points to cloud (${chunks.length} chunks).`);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

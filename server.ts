@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { INITIAL_POLES, INITIAL_SPANS, INITIAL_SPKS } from './src/data/initialPoles.js';
-import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount } from './src/types/index.js';
+import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from './src/types/index.js';
 import { analyzePoleDataWithGemini, askGeminiAiAssistant } from './src/server/geminiService.js';
 import { getClearanceStatus } from './src/utils/kmzParser.js';
 
@@ -216,6 +216,34 @@ function saveUsersData() {
 }
 
 let usersDatabase: UserAccount[] = loadUsersData();
+
+// Persistent ROW Trees & Upload History Databases
+const ROW_TREES_DATA_PATH = path.join(__dirname, 'src/data/rowTreesData.json');
+const KMZ_HISTORY_DATA_PATH = path.join(__dirname, 'src/data/kmzHistoryData.json');
+
+function loadJsonArrayFile<T>(filePath: string): T[] {
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as T[];
+    }
+  } catch (err) {
+    console.error(`[Storage] Error reading ${filePath}:`, err);
+  }
+  return [];
+}
+
+function saveJsonArrayFile(filePath: string, list: unknown[]) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
+  } catch (err) {
+    console.error(`[Storage] Error writing ${filePath}:`, err);
+  }
+}
+
+let rowTreesDatabase: RowTreeInspection[] = loadJsonArrayFile<RowTreeInspection>(ROW_TREES_DATA_PATH);
+let kmzHistoryDatabase: KmzUploadHistoryRecord[] = loadJsonArrayFile<KmzUploadHistoryRecord>(KMZ_HISTORY_DATA_PATH);
 
 // API Routes
 app.get('/api/poles', (req, res) => {
@@ -568,6 +596,74 @@ app.post('/api/poles/:id/inspections', (req, res) => {
 
 app.get('/api/spk', (req, res) => {
   res.json({ spks: spksDatabase });
+});
+
+// ROW Tree Inspections Routes (Form Peta Pohon)
+app.get('/api/row-trees', (req, res) => {
+  res.json({ trees: rowTreesDatabase });
+});
+
+app.post('/api/row-trees', (req, res) => {
+  const tree = req.body as RowTreeInspection;
+  if (!tree?.id) {
+    return res.status(400).json({ error: 'ID pohon wajib diisi' });
+  }
+  rowTreesDatabase = [tree, ...rowTreesDatabase.filter((t) => t.id !== tree.id)];
+  saveJsonArrayFile(ROW_TREES_DATA_PATH, rowTreesDatabase);
+  res.json({ success: true, tree });
+});
+
+app.post('/api/row-trees/bulk-import', (req, res) => {
+  const { trees } = req.body || {};
+  if (!Array.isArray(trees)) {
+    return res.status(400).json({ error: 'Data trees harus berupa array' });
+  }
+  const incomingIds = new Set(trees.map((t: RowTreeInspection) => t?.id).filter(Boolean));
+  rowTreesDatabase = [
+    ...trees.filter((t: RowTreeInspection) => Boolean(t?.id)),
+    ...rowTreesDatabase.filter((t) => !incomingIds.has(t.id))
+  ];
+  saveJsonArrayFile(ROW_TREES_DATA_PATH, rowTreesDatabase);
+  res.json({ success: true, totalTrees: rowTreesDatabase.length });
+});
+
+app.delete('/api/row-trees/:id', (req, res) => {
+  const decodedId = decodeURIComponent(req.params.id).trim();
+  rowTreesDatabase = rowTreesDatabase.filter((t) => t.id !== decodedId);
+  saveJsonArrayFile(ROW_TREES_DATA_PATH, rowTreesDatabase);
+  res.json({ success: true, deletedId: decodedId, totalTrees: rowTreesDatabase.length });
+});
+
+app.post('/api/row-trees/bulk-delete', (req, res) => {
+  const { treeIds } = req.body || {};
+  const idSet = new Set(
+    (Array.isArray(treeIds) ? treeIds : []).map((id: unknown) => String(id || '').trim()).filter(Boolean)
+  );
+  rowTreesDatabase = rowTreesDatabase.filter((t) => !idSet.has(t.id));
+  saveJsonArrayFile(ROW_TREES_DATA_PATH, rowTreesDatabase);
+  res.json({ success: true, totalTrees: rowTreesDatabase.length });
+});
+
+// KMZ Upload History Routes
+app.get('/api/kmz-history', (req, res) => {
+  res.json({ history: kmzHistoryDatabase });
+});
+
+app.post('/api/kmz-history', (req, res) => {
+  const record = req.body as KmzUploadHistoryRecord;
+  if (!record?.id) {
+    return res.status(400).json({ error: 'ID riwayat wajib diisi' });
+  }
+  kmzHistoryDatabase = [record, ...kmzHistoryDatabase.filter((r) => r.id !== record.id)];
+  saveJsonArrayFile(KMZ_HISTORY_DATA_PATH, kmzHistoryDatabase);
+  res.json({ success: true, record });
+});
+
+app.delete('/api/kmz-history/:id', (req, res) => {
+  const decodedId = decodeURIComponent(req.params.id).trim();
+  kmzHistoryDatabase = kmzHistoryDatabase.filter((r) => r.id !== decodedId);
+  saveJsonArrayFile(KMZ_HISTORY_DATA_PATH, kmzHistoryDatabase);
+  res.json({ success: true, deletedId: decodedId });
 });
 
 app.post('/api/spk', (req, res) => {

@@ -10,7 +10,7 @@ import {
 } from '../types';
 
 const MAX_EVIDENCE_PHOTOS_PER_POINT = 5;
-const MAX_COMPRESSED_PHOTO_CHARS = 145000;
+const MAX_COMPRESSED_PHOTO_CHARS = 110000;
 
 const ICON_URL_EXCLUSIONS = [
   'maps.google.com/mapfiles',
@@ -258,10 +258,12 @@ async function compressImageSourceToDataUrl(
     };
 
     const attempts: Array<[number, number]> = [
-      [880, 0.78],
-      [760, 0.66],
-      [640, 0.55],
-      [520, 0.44]
+      [880, 0.72],
+      [760, 0.62],
+      [640, 0.52],
+      [520, 0.42],
+      [440, 0.36],
+      [360, 0.32]
     ];
 
     let output = '';
@@ -271,7 +273,7 @@ async function compressImageSourceToDataUrl(
         return output;
       }
     }
-    return output && output.length <= 450000 ? output : null;
+    return output && output.length <= 155000 ? output : null;
   } catch {
     return null;
   } finally {
