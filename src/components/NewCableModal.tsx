@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CableSpan, PoleData } from '../types';
 import { X, Zap, ShieldCheck, AlertTriangle, Ruler, Trees, Building2, Cable } from 'lucide-react';
-import { calculateHaversineDistanceMeters } from '../utils/kmzParser';
+import { calculateHaversineDistanceMeters, normalizeFeederKey } from '../utils/kmzParser';
 import { FeederCombobox } from './FeederCombobox';
 
 interface NewCableModalProps {
@@ -36,6 +36,9 @@ export const NewCableModal: React.FC<NewCableModalProps> = ({
 
   const minClearance = Math.min(treeDistance, buildingDistance);
   const isViolation = minClearance < 3.0;
+  const isDifferentFeeder =
+    Boolean(fromPole.feeder && toPole.feeder) &&
+    normalizeFeederKey(fromPole.feeder) !== normalizeFeederKey(toPole.feeder);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,6 +114,16 @@ export const NewCableModal: React.FC<NewCableModalProps> = ({
             </div>
           </div>
         </div>
+
+        {isDifferentFeeder && (
+          <div className="flex items-start gap-2.5 bg-amber-500/10 border border-amber-500/35 text-amber-200 px-3.5 py-2.5 rounded-xl text-xs">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold text-amber-300">Peringatan Beda Penyulang:</span>{' '}
+              Tiang asal (<b>{fromPole.feeder}</b>) dan tiang tujuan (<b>{toPole.feeder}</b>) berasal dari penyulang berbeda. Pastikan koneksi ini memang disengaja.
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           {/* Feeder & Conductor */}

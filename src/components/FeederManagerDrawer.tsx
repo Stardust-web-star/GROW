@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { PoleData } from '../types';
-import { Search, Eye, EyeOff, Trash2, Edit3, Target, Upload, Download, X, Layers, Palette, Plus } from 'lucide-react';
+import { Search, Eye, EyeOff, Trash2, Edit3, Target, Upload, Download, X, Layers, Palette, Plus, Cable, CheckCircle2 } from 'lucide-react';
 
 interface FeederManagerDrawerProps {
   isOpen: boolean;
@@ -14,6 +14,7 @@ interface FeederManagerDrawerProps {
   onFocusFeederOnMap: (feederName: string) => void;
   onDeleteFeeder: (feederName: string) => void;
   onRenameFeeder?: (oldName: string, newName: string) => void;
+  onRealignCables?: () => Promise<{ beforeCount: number; afterCount: number } | void> | void;
   onOpenKmzUploader: () => void;
   isPetugasRow?: boolean;
 }
@@ -30,6 +31,7 @@ export const FeederManagerDrawer: React.FC<FeederManagerDrawerProps> = ({
   onFocusFeederOnMap,
   onDeleteFeeder,
   onRenameFeeder,
+  onRealignCables,
   onOpenKmzUploader,
   isPetugasRow
 }) => {
@@ -38,6 +40,22 @@ export const FeederManagerDrawer: React.FC<FeederManagerDrawerProps> = ({
   const [newFeederName, setNewFeederName] = useState('');
   const [tempColor, setTempColor] = useState('#22C55E');
   const [feederToDelete, setFeederToDelete] = useState<string | null>(null);
+  const [isRealigning, setIsRealigning] = useState(false);
+  const [realignNotice, setRealignNotice] = useState<string | null>(null);
+
+  const handleRealignClick = async () => {
+    if (!onRealignCables || isRealigning) return;
+    setIsRealigning(true);
+    setRealignNotice(null);
+    try {
+      const result = await onRealignCables();
+      const countText = result && typeof result === 'object' ? ` (${result.afterCount} bentangan)` : '';
+      setRealignNotice(`Koneksi kabel dirapikan sesuai penyulang${countText}.`);
+      setTimeout(() => setRealignNotice(null), 5000);
+    } finally {
+      setIsRealigning(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -113,6 +131,24 @@ export const FeederManagerDrawer: React.FC<FeederManagerDrawerProps> = ({
             <span>Download Data</span>
           </button>
         </div>
+
+        {!isPetugasRow && onRealignCables && (
+          <button
+            onClick={handleRealignClick}
+            disabled={isRealigning || poles.length < 2}
+            className="w-full flex items-center justify-center gap-2 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-amber-300 border border-amber-500/40 font-bold py-2 px-3 rounded-xl text-xs transition-all cursor-pointer"
+          >
+            <Cable className="w-3.5 h-3.5" />
+            <span>{isRealigning ? 'Merapikan Koneksi Kabel...' : 'Rapikan Koneksi Kabel'}</span>
+          </button>
+        )}
+
+        {realignNotice && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{realignNotice}</span>
+          </div>
+        )}
 
         {/* Search Input */}
         <div className="relative">

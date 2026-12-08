@@ -13,6 +13,7 @@ interface CableClearanceManagerProps {
   onDeletePole?: (poleId: string) => void;
   onUpdateSpan?: (span: CableSpan) => void;
   onDeleteSpan?: (spanId: string, fromPoleId?: string, toPoleId?: string) => void;
+  onRealignCables?: () => Promise<{ beforeCount: number; afterCount: number } | void> | void;
 }
 
 export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
@@ -23,7 +24,8 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
   onUpdateClearanceDistance,
   onDeletePole,
   onUpdateSpan,
-  onDeleteSpan
+  onDeleteSpan,
+  onRealignCables
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'poles' | 'cables'>('poles');
   const [filterSeverity, setFilterSeverity] = useState<'ALL' | 'CRITICAL' | 'VIOLATION' | 'SAFE'>('ALL');
@@ -35,6 +37,22 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
   const [spanToDelete, setSpanToDelete] = useState<CableSpan | null>(null);
   const [poleToDelete, setPoleToDelete] = useState<PoleData | null>(null);
   const [isEsdmExpanded, setIsEsdmExpanded] = useState<boolean>(true);
+  const [isRealigningCables, setIsRealigningCables] = useState<boolean>(false);
+  const [realignStatusText, setRealignStatusText] = useState<string | null>(null);
+
+  const handleRealignToolbarClick = async () => {
+    if (!onRealignCables || isRealigningCables) return;
+    setIsRealigningCables(true);
+    setRealignStatusText(null);
+    try {
+      const res = await onRealignCables();
+      const countMsg = res && typeof res === 'object' ? ` (${res.afterCount} bentangan)` : '';
+      setRealignStatusText(`Koneksi kabel dirapikan sesuai penyulang${countMsg}`);
+      setTimeout(() => setRealignStatusText(null), 5000);
+    } finally {
+      setIsRealigningCables(false);
+    }
+  };
 
   // Pagination for ultra-smooth 60fps rendering without DOM thrashing
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -445,19 +463,39 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
           </div>
 
           {activeSubTab === 'cables' && (
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs transition-colors">
-              <Zap className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
-              <select
-                value={cableFeederFilter}
-                onChange={(e) => setCableFeederFilter(e.target.value)}
-                className="bg-transparent text-slate-900 dark:text-white text-xs font-bold focus:outline-none cursor-pointer w-full"
-              >
-                <option value="ALL" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold">Semua Penyulang ({allFeeders.length})</option>
-                {allFeeders.map(f => (
-                  <option key={f} value={f} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium">{f}</option>
-                ))}
-              </select>
-            </div>
+            <>
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs transition-colors">
+                <Zap className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                <select
+                  value={cableFeederFilter}
+                  onChange={(e) => setCableFeederFilter(e.target.value)}
+                  className="bg-transparent text-slate-900 dark:text-white text-xs font-bold focus:outline-none cursor-pointer w-full"
+                >
+                  <option value="ALL" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold">Semua Penyulang ({allFeeders.length})</option>
+                  {allFeeders.map(f => (
+                    <option key={f} value={f} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium">{f}</option>
+                  ))}
+                </select>
+              </div>
+              {onRealignCables && (
+                <button
+                  type="button"
+                  onClick={handleRealignToolbarClick}
+                  disabled={isRealigningCables || poles.length < 2}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 border border-amber-500/40 text-amber-600 dark:text-amber-300 font-bold text-xs transition-all cursor-pointer shrink-0"
+                  title="Rapikan koneksi kabel antar tiang sesuai penyulang"
+                >
+                  <Cable className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isRealigningCables ? 'Merapikan...' : 'Rapikan Koneksi Kabel'}</span>
+                </button>
+              )}
+              {realignStatusText && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {realignStatusText}
+                </span>
+              )}
+            </>
           )}
 
           {/* Severity Tabs - Responsive 4-Column on Mobile */}

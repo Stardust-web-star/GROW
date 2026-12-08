@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import L from 'leaflet';
 import { PoleData, CableSpan, UserAccount, RowTreeInspection } from '../types';
 import { Search, Filter, Layers, Navigation, AlertTriangle, Plus, ShieldCheck, Ruler, RefreshCw, ChevronRight, ChevronDown, ChevronUp, Grid, Eye, EyeOff, Zap, Sliders, Flame, Cable, Camera, Image as ImageIcon, Download, X, Locate, LocateFixed, ExternalLink, MapPin, Compass, ArrowUp, TreePine, Check } from 'lucide-react';
-import { calculateHaversineDistanceMeters, checkIsRowViolation, getMinRowRequirement } from '../utils/kmzParser';
+import { calculateHaversineDistanceMeters, checkIsRowViolation, getMinRowRequirement, normalizeFeederKey } from '../utils/kmzParser';
 import { EditCableModal } from './EditCableModal';
 import { NewCableModal } from './NewCableModal';
 import { GeometricBlueHeaderBg } from './GeometricBlueHeaderBg';
@@ -725,13 +725,20 @@ export const MapViewer: React.FC<MapViewerProps> = ({
     setCableTargetPole(targetPole);
   }, [cancelCablePulling]);
 
-  // Spatial query: Auto-snap to closest pole within pixel tolerance
+  // Spatial query: Auto-snap to closest pole within pixel tolerance, preferring same feeder during cable pull
   const findNearbyPoleAtLatLng = useCallback((latlng: L.LatLng, maxPixelDist: number = 42): PoleData | null => {
     const map = mapInstanceRef.current;
     if (!map) return null;
     const mousePoint = map.latLngToContainerPoint(latlng);
-    let bestPole: PoleData | null = null;
-    let minDistanceSq = maxPixelDist * maxPixelDist;
+    const maxDistSq = maxPixelDist * maxPixelDist;
+    const sourceFeederKey = cableSourcePoleRef.current
+      ? normalizeFeederKey(cableSourcePoleRef.current.feeder)
+      : '';
+
+    let bestSameFeeder: PoleData | null = null;
+    let bestSameDistSq = maxDistSq;
+    let bestAnyPole: PoleData | null = null;
+    let bestAnyDistSq = maxDistSq;
 
     for (const p of filteredPoles) {
       if (cableSourcePoleRef.current && p.id.toLowerCase() === cableSourcePoleRef.current.id.toLowerCase()) {
@@ -741,12 +748,20 @@ export const MapViewer: React.FC<MapViewerProps> = ({
       const dx = mousePoint.x - polePoint.x;
       const dy = mousePoint.y - polePoint.y;
       const distSq = dx * dx + dy * dy;
-      if (distSq < minDistanceSq) {
-        minDistanceSq = distSq;
-        bestPole = p;
+      if (distSq >= maxDistSq) continue;
+
+      if (sourceFeederKey && normalizeFeederKey(p.feeder) === sourceFeederKey) {
+        if (distSq < bestSameDistSq) {
+          bestSameDistSq = distSq;
+          bestSameFeeder = p;
+        }
+      }
+      if (distSq < bestAnyDistSq) {
+        bestAnyDistSq = distSq;
+        bestAnyPole = p;
       }
     }
-    return bestPole;
+    return bestSameFeeder || bestAnyPole;
   }, [filteredPoles]);
 
   // Cancel cable pulling on Escape key press
@@ -1140,7 +1155,15 @@ export const MapViewer: React.FC<MapViewerProps> = ({
         const isToVisible = (activeFeedersMap[toPole.feeder] !== false) && (feederVisibility[toPole.feeder] !== false);
         if (!isFromVisible || !isToVisible) return;
 
-        if (selectedFeeder !== 'ALL' && (fromPole.feeder !== selectedFeeder && toPole.feeder !== selectedFeeder)) return;
+        if (selectedFeeder !== 'ALL') {
+          const selectedKey = normalizeFeederKey(selectedFeeder);
+          const fromMatches = normalizeFeederKey(fromPole.feeder) === selectedKey;
+          const toMatches = normalizeFeederKey(toPole.feeder) === selectedKey;
+          const spanMatches = normalizeFeederKey(span.feeder) === selectedKey;
+          if (!(fromMatches && toMatches) && !(spanMatches && (fromMatches || toMatches))) {
+            return;
+          }
+        }
         const fromBaseClearance = fromPole.autoCriticalByTree
           ? (fromPole.autoCriticalByTree.originalClearanceDistanceMeters ?? 99)
           : fromPole.clearanceDistanceMeters;
@@ -1193,6 +1216,8 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             weight: cableColorMode === 'byClearance' ? (isCableViolation ? 4.5 : 3.5) : 4,
             dashArray: (cableColorMode === 'byClearance' && isCableViolation) ? '6, 6' : undefined,
             opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round',
             renderer: canvasRenderer
           }
         );

@@ -744,88 +744,227 @@ export function calculateHaversineDistanceMeters(lat1: number, lon1: number, lat
   return R * c;
 }
 
-/**
- * Generates cable spans strictly between adjacent/nearest poles of the SAME feeder line.
- * Guarantees linear overhead power line topology (Degree <= 2 per pole, Max distance ~120m).
- * Prevents "spiderweb" or "star network" connections where one pole connects to all poles.
- */
-export function generateNearestNeighborCableSpans(poles: PoleData[]): CableSpan[] {
-  const spans: CableSpan[] = [];
-  let spanIdCounter = 1;
+export function normalizeFeederKey(feeder?: string): string {
+  return (feeder || 'FEEDER PASSO').trim().replace(/\s+/g, ' ').toUpperCase();
+}
 
-  // Group poles strictly by feeder
-  const polesByFeeder = new Map<string, PoleData[]>();
+function getPolePairCanonicalKey(idA: string, idB: string): string {
+  const a = (idA || '').trim().toLowerCase();
+  const b = (idB || '').trim().toLowerCase();
+  return a < b ? `${a}<->${b}` : `${b}<->${a}`;
+}
+
+export interface RealignCableOptions {
+  /** Maximum distance (m) for primary urban/branch MST pass (default 250m) */
+  primaryMaxDistanceMeters?: number;
+  /** Maximum distance (m) for secondary highway/riser gap bridging pass between endpoints (default 480m) */
+  bridgeMaxDistanceMeters?: number;
+  /** Prefix for newly created span IDs when no existing span matches the pole pair */
+  idPrefix?: string;
+}
+
+/**
+ * Generates or realigns cable spans strictly between poles of the SAME feeder using a
+ * Two-Stage Planar Kruskal Minimum Spanning Tree (MST):
+ *  - Stage 1 (<= 250m): Connects all pole chains & clean T-junctions (degree <= 4) with ZERO cycles/triangles.
+ *  - Stage 2 (250m..480m): Bridges disconnected highway/riser segments only between endpoints (deg <= 1),
+ *    then rescues any still-stranded deg-0 poles within 480m without creating cross-bay jumps.
+ * Preserves existing span IDs, inspection conditions, ROW clearances, and evidence photos for matched pole pairs.
+ */
+export function realignCableSpansByFeeder(
+  poles: PoleData[],
+  existingSpans: CableSpan[] = [],
+  options: RealignCableOptions = {}
+): CableSpan[] {
+  const PRIMARY_MAX_M = options.primaryMaxDistanceMeters ?? 250;
+  const BRIDGE_MAX_M = options.bridgeMaxDistanceMeters ?? 480;
+  const MAX_DEGREE = 4; // Allows clean T-junctions (deg 3) and rare 4-way intersections without triangles
+  const idPrefix = options.idPrefix || 'SPAN-AUTO';
+
+  if (!poles || poles.length < 2) return [];
+
+  // Map both pole.id and pole.code -> canonical pole.id for matching existing spans
+  const aliasToPoleId = new Map<string, string>();
   poles.forEach((p) => {
-    const list = polesByFeeder.get(p.feeder) || [];
-    list.push(p);
-    polesByFeeder.set(p.feeder, list);
+    if (p.id) aliasToPoleId.set(p.id.trim().toLowerCase(), p.id);
+    if (p.code) aliasToPoleId.set(p.code.trim().toLowerCase(), p.id);
   });
 
-  polesByFeeder.forEach((feederPoles) => {
-    if (feederPoles.length < 2) return;
+  // Index existing spans by canonical pole-pair key (prefer spans with photos/notes/inspections)
+  const existingSpanByPair = new Map<string, CableSpan>();
+  const usedIds = new Set<string>();
+  const scoreSpanRichness = (s: CableSpan): number => {
+    let score = 0;
+    if (s.photoUrl || (Array.isArray(s.photos) && s.photos.length > 0)) score += 100;
+    if (s.autoCriticalByTree) score += 50;
+    if (s.hasViolation) score += 20;
+    if (s.cableCondition && s.cableCondition !== 'Baik') score += 15;
+    if (s.notes) score += 10;
+    if (s.id && !s.id.startsWith('SPAN-AUTO')) score += 5;
+    return score;
+  };
 
-    const MAX_SPAN_DISTANCE_METERS = 130; // Maximum distance between consecutive poles
-    const MAX_DEGREE = 2; // Linear overhead topology
+  for (const s of existingSpans) {
+    if (s.id) usedIds.add(s.id);
+    const resolvedFrom = aliasToPoleId.get((s.fromPoleId || '').trim().toLowerCase());
+    const resolvedTo = aliasToPoleId.get((s.toPoleId || '').trim().toLowerCase());
+    if (!resolvedFrom || !resolvedTo || resolvedFrom === resolvedTo) continue;
+    const pairKey = getPolePairCanonicalKey(resolvedFrom, resolvedTo);
+    const prev = existingSpanByPair.get(pairKey);
+    if (!prev || scoreSpanRichness(s) > scoreSpanRichness(prev)) {
+      existingSpanByPair.set(pairKey, s);
+    }
+  }
 
-    const degrees = new Map<string, number>();
-    feederPoles.forEach((p) => degrees.set(p.id, 0));
+  // Group poles strictly by normalized feeder name
+  const polesByFeeder = new Map<string, { displayName: string; list: PoleData[] }>();
+  for (const p of poles) {
+    const key = normalizeFeederKey(p.feeder);
+    const existing = polesByFeeder.get(key);
+    if (existing) {
+      existing.list.push(p);
+    } else {
+      polesByFeeder.set(key, {
+        displayName: (p.feeder || 'FEEDER PASSO').trim() || 'FEEDER PASSO',
+        list: [p]
+      });
+    }
+  }
 
-    const existingConnections = new Set<string>();
-    const getConnectionKey = (id1: string, id2: string) =>
-      id1 < id2 ? `${id1}_${id2}` : `${id2}_${id1}`;
+  const spans: CableSpan[] = [];
+  let spanIdCounter = 1;
+  const nextAutoId = (): string => {
+    let candidate = `${idPrefix}-${spanIdCounter++}`;
+    while (usedIds.has(candidate)) {
+      candidate = `${idPrefix}-${spanIdCounter++}`;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
 
-    interface CandidatePair {
-      p1: PoleData;
-      p2: PoleData;
+  polesByFeeder.forEach(({ displayName, list: feederPoles }) => {
+    const n = feederPoles.length;
+    if (n < 2) return;
+
+    const parent = Array.from({ length: n }, (_, i) => i);
+    const find = (x: number): number => {
+      while (parent[x] !== x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    };
+
+    const degrees = new Array<number>(n).fill(0);
+    const emittedPairs = new Set<string>();
+
+    interface CandidateEdge {
+      i: number;
+      j: number;
       dist: number;
     }
-    const pairs: CandidatePair[] = [];
+    const candidateEdges: CandidateEdge[] = [];
 
-    // Collect candidate adjacent pairs within distance threshold
-    for (let i = 0; i < feederPoles.length; i++) {
-      for (let j = i + 1; j < feederPoles.length; j++) {
-        const dist = calculateHaversineDistanceMeters(
-          feederPoles[i].lat,
-          feederPoles[i].lng,
-          feederPoles[j].lat,
-          feederPoles[j].lng
-        );
-        if (dist <= MAX_SPAN_DISTANCE_METERS && dist > 1) {
-          pairs.push({ p1: feederPoles[i], p2: feederPoles[j], dist });
+    for (let i = 0; i < n; i++) {
+      const pi = feederPoles[i];
+      for (let j = i + 1; j < n; j++) {
+        const pj = feederPoles[j];
+        const dist = calculateHaversineDistanceMeters(pi.lat, pi.lng, pj.lat, pj.lng);
+        if (dist <= BRIDGE_MAX_M) {
+          candidateEdges.push({ i, j, dist });
         }
       }
     }
 
-    // Sort candidate pairs by distance ascending (closest poles connect first)
-    pairs.sort((a, b) => a.dist - b.dist);
+    // Sort shortest edges first for planar Kruskal MST
+    candidateEdges.sort((a, b) => a.dist - b.dist);
 
-    pairs.forEach(({ p1, p2, dist }) => {
-      const key = getConnectionKey(p1.id, p2.id);
-      const d1 = degrees.get(p1.id) || 0;
-      const d2 = degrees.get(p2.id) || 0;
+    const addSpanEdge = (i: number, j: number, dist: number) => {
+      const p1 = feederPoles[i];
+      const p2 = feederPoles[j];
+      const ri = find(i);
+      const rj = find(j);
+      parent[ri] = rj;
+      degrees[i]++;
+      degrees[j]++;
 
-      if (!existingConnections.has(key) && d1 < MAX_DEGREE && d2 < MAX_DEGREE) {
-        existingConnections.add(key);
-        degrees.set(p1.id, d1 + 1);
-        degrees.set(p2.id, d2 + 1);
+      const pairKey = getPolePairCanonicalKey(p1.id, p2.id);
+      if (emittedPairs.has(pairKey)) return;
+      emittedPairs.add(pairKey);
 
-        const minClearance = Math.min(p1.clearanceDistanceMeters, p2.clearanceDistanceMeters);
+      const lengthMeters = Math.max(1, Math.round(dist));
+      const matchedExisting = existingSpanByPair.get(pairKey);
+
+      if (matchedExisting) {
         spans.push({
-          id: `SPAN-AUTO-${spanIdCounter++}`,
+          ...matchedExisting,
           fromPoleId: p1.id,
           toPoleId: p2.id,
-          conductorType: p1.type === 'TM' ? 'AACS 150 mm²' : 'TIC 3x70+1x50',
-          lengthMeters: Math.round(dist),
-          clearanceMeters: minClearance,
-          treeDistanceMeters: minClearance,
-          buildingDistanceMeters: 5.0,
-          cableCondition: 'Baik',
-          hasViolation: minClearance < 3.0,
-          violationType: minClearance < 3.0 ? 'Pohon (<3m)' : undefined
+          feeder: p1.feeder || displayName,
+          lengthMeters
         });
+        return;
       }
-    });
+
+      const minClearance = Math.min(
+        p1.clearanceDistanceMeters ?? 5.0,
+        p2.clearanceDistanceMeters ?? 5.0
+      );
+      const defaultConductor =
+        p1.type === 'TR' && p2.type === 'TR' ? 'TIC 3x70+1x50' : 'AACS 150 mm²';
+
+      spans.push({
+        id: nextAutoId(),
+        fromPoleId: p1.id,
+        toPoleId: p2.id,
+        feeder: p1.feeder || displayName,
+        conductorType: defaultConductor,
+        lengthMeters,
+        clearanceMeters: minClearance,
+        treeDistanceMeters: minClearance,
+        buildingDistanceMeters: 5.0,
+        cableCondition: 'Baik',
+        hasViolation: minClearance < 3.0,
+        violationType: minClearance < 3.0 ? 'Pohon (<3m)' : undefined
+      });
+    };
+
+    // Stage 1: Primary pole-to-pole & T-junction MST within PRIMARY_MAX_M (<= 250m)
+    for (const { i, j, dist } of candidateEdges) {
+      if (dist > PRIMARY_MAX_M) break;
+      if (find(i) !== find(j) && degrees[i] < MAX_DEGREE && degrees[j] < MAX_DEGREE) {
+        addSpanEdge(i, j, dist);
+      }
+    }
+
+    // Stage 2A: Bridge remaining disconnected highway/riser gaps (250m..480m) strictly endpoint-to-endpoint (deg <= 1)
+    for (const { i, j, dist } of candidateEdges) {
+      if (dist <= PRIMARY_MAX_M) continue;
+      if (find(i) !== find(j) && degrees[i] <= 1 && degrees[j] <= 1) {
+        addSpanEdge(i, j, dist);
+      }
+    }
+
+    // Stage 2B: Rescue any still-stranded deg-0 poles within BRIDGE_MAX_M by connecting to closest same-feeder component
+    for (const { i, j, dist } of candidateEdges) {
+      if (dist <= PRIMARY_MAX_M) continue;
+      if (find(i) !== find(j) && (degrees[i] === 0 || degrees[j] === 0) && degrees[i] < MAX_DEGREE && degrees[j] < MAX_DEGREE) {
+        addSpanEdge(i, j, dist);
+      }
+    }
   });
 
   return spans;
 }
+
+/**
+ * Generates cable spans strictly between adjacent poles of the SAME feeder line.
+ * Uses Two-Stage Planar Kruskal MST so cables follow road paths cleanly without triangles or stranded poles.
+ */
+export function generateNearestNeighborCableSpans(
+  poles: PoleData[],
+  existingSpans: CableSpan[] = []
+): CableSpan[] {
+  return realignCableSpansByFeeder(poles, existingSpans, { idPrefix: 'SPAN-AUTO' });
+}
+

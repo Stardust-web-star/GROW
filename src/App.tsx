@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from './types';
 import { INITIAL_POLES, INITIAL_SPANS, INITIAL_SPKS } from './data/initialPoles';
 import { applyPendingTreeCriticality } from './utils/treeProximity';
+import { realignCableSpansByFeeder } from './utils/kmzParser';
 import { Navbar } from './components/Navbar';
 import { MapViewer } from './components/MapViewer';
 import { RowTreeInspectionManager } from './components/RowTreeInspectionManager';
@@ -2645,6 +2646,83 @@ export default function App() {
     await Promise.allSettled([serverDeletePromise, cloudDeletePromise]);
   };
 
+  const handleRealignCableSpans = async (): Promise<{ beforeCount: number; afterCount: number }> => {
+    const currentPoles = poles;
+    const currentSpans = spans;
+    const beforeCount = currentSpans.length;
+    const nowIso = new Date().toISOString();
+
+    const realigned = realignCableSpansByFeeder(currentPoles, currentSpans, {
+      idPrefix: 'SPAN-AUTO'
+    }).map((s) => ({
+      ...s,
+      updatedAt: nowIso
+    }));
+
+    const keptIdSet = new Set(realigned.map((s) => s.id.trim().toLowerCase()));
+    const obsoleteCloudIds = Array.from(
+      new Set(
+        [
+          ...baseSpansRef.current,
+          ...cloudSpansRef.current,
+          ...localSpansRef.current,
+          ...currentSpans
+        ]
+          .map((s) => s.id)
+          .filter((id): id is string => Boolean(id) && !keptIdSet.has(id.trim().toLowerCase()))
+      )
+    );
+
+    deletedSpanIdsRef.current.clear();
+    localDeletedSpanIdsRef.current.clear();
+    void persistCache(DELETED_SPANS_STORAGE_KEY, []);
+
+    baseSpansRef.current = realigned;
+    localSpansRef.current = realigned;
+    cloudSpansRef.current = realigned;
+
+    void persistCache(LOCAL_SPANS_STORAGE_KEY, realigned);
+    void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
+      poles: currentPoles,
+      spans: realigned,
+      masterName: masterNameRef.current,
+      masterNotes: masterNotesRef.current,
+      masterCleared: masterClearedRef.current,
+      updatedAt: nowIso
+    } satisfies MasterSnapshotRecord);
+
+    recomputeMergedState();
+
+    const serverPromise = fetch('/api/poles/realign-spans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ spans: realigned }),
+      keepalive: true
+    }).catch(() => {});
+
+    const cloudPromise = (async () => {
+      try {
+        if (obsoleteCloudIds.length > 0) {
+          await deleteSpansBatchFromCloud(obsoleteCloudIds);
+        }
+        await saveSpansBatchToCloud(realigned);
+        await saveAppStateToCloud({ deletedSpanIds: [] });
+      } catch (err) {
+        console.warn('Cloud Firestore sync deferred for realign spans:', err);
+      }
+    })();
+
+    await Promise.race([
+      Promise.allSettled([serverPromise, cloudPromise]),
+      new Promise((resolve) => setTimeout(resolve, 1500))
+    ]);
+
+    return {
+      beforeCount,
+      afterCount: realigned.length
+    };
+  };
+
   const handleDeletePole = async (poleId: string) => {
     const cleanId = poleId.trim().toLowerCase();
 
@@ -3098,6 +3176,7 @@ export default function App() {
               onDeletePole={handleDeletePole}
               onUpdateSpan={handleUpdateSpan}
               onDeleteSpan={handleDeleteSpan}
+              onRealignCables={!isPetugasRow ? handleRealignCableSpans : undefined}
             />
           </div>
         )}
@@ -3317,6 +3396,7 @@ export default function App() {
         }}
         onDeleteFeeder={handleDeleteFeeder}
         onRenameFeeder={handleRenameFeeder}
+        onRealignCables={!isPetugasRow ? handleRealignCableSpans : undefined}
         isPetugasRow={isPetugasRow}
         onOpenKmzUploader={() => {
           if (!isPetugasRow) {

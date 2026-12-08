@@ -6,7 +6,7 @@ import dotenv from 'dotenv';
 import { INITIAL_POLES, INITIAL_SPANS, INITIAL_SPKS } from './src/data/initialPoles.js';
 import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from './src/types/index.js';
 import { analyzePoleDataWithGemini, askGeminiAiAssistant } from './src/server/geminiService.js';
-import { getClearanceStatus } from './src/utils/kmzParser.js';
+import { getClearanceStatus, realignCableSpansByFeeder } from './src/utils/kmzParser.js';
 
 dotenv.config();
 
@@ -566,6 +566,21 @@ app.delete('/api/spans/:id', (req, res) => {
     success: true,
     message: `Bentangan kabel ${id} berhasil dihapus dari sistem.`,
     remainingSpans: spansDatabase.length
+  });
+});
+
+app.post('/api/poles/realign-spans', (req, res) => {
+  const incomingSpans = Array.isArray(req.body?.spans) ? (req.body.spans as CableSpan[]) : null;
+  spansDatabase =
+    incomingSpans && polesDatabase.length > 0
+      ? incomingSpans
+      : realignCableSpansByFeeder(polesDatabase, spansDatabase, { idPrefix: 'SPAN-BGL' });
+
+  saveMasterData();
+  res.json({
+    success: true,
+    spans: spansDatabase,
+    totalSpans: spansDatabase.length
   });
 });
 
