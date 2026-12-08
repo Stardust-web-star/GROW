@@ -79,7 +79,7 @@
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "User document ID" },
         "userId": { "type": "string", "maxLength": 64, "description": "PLN User ID e.g. 9925045ZY" },
         "name": { "type": "string", "maxLength": 128, "description": "Full name" },
-        "role": { "type": "string", "enum": ["Administrator", "Supervisor Teknik", "Petugas Yantek", "Operator GIS"], "description": "Application role" },
+        "role": { "type": "string", "enum": ["Administrator", "Team Leader Teknik", "Supervisor Teknik", "Petugas Yantek", "Operator GIS", "Petugas ROW"], "description": "Application role" },
         "unit": { "type": "string", "maxLength": 128, "description": "PLN work unit" },
         "email": { "type": "string", "maxLength": 128, "description": "Contact email" },
         "status": { "type": "string", "enum": ["Aktif", "Nonaktif"], "description": "Account status" },
@@ -99,7 +99,8 @@
         "deletedPoleIds": { "type": "array", "description": "List of deleted pole IDs" },
         "deletedSpanIds": { "type": "array", "description": "List of deleted span IDs" },
         "feederColors": { "type": "string", "maxLength": 5000, "description": "JSON stringified feeder color map" },
-        "baselineAllGreenV1": { "type": "boolean", "description": "Whether initial all-green baseline normalization has been applied" }
+        "baselineAllGreenV1": { "type": "boolean", "description": "Whether initial all-green baseline normalization has been applied" },
+        "petugasRowSeededV1": { "type": "boolean", "description": "Whether built-in petugasrow account has been synced once to Firestore users" }
       },
       "required": ["id", "lastUpdated"]
     },

@@ -168,15 +168,15 @@ const INITIAL_USERS: UserAccount[] = [
     lastLogin: '2026-10-15'
   },
   {
-    id: 'USR-SPV-8816024',
-    userId: '8816024BT',
-    name: 'Ir. Ahmad Zulkarnaen',
-    role: 'Team Leader Teknik',
-    password: 'admin123',
+    id: 'USR-ROW-001',
+    userId: 'petugasrow',
+    name: 'Petugas ROW Lapangan',
+    role: 'Petugas ROW',
+    password: 'petugasrow123',
     unit: 'ULP Baguala',
-    email: 'supervisor.baguala@pln.co.id',
+    email: 'petugasrow@baguala.pln.co.id',
     status: 'Aktif',
-    createdAt: '2026-02-15'
+    createdAt: '2026-03-01'
   }
 ];
 
@@ -192,11 +192,11 @@ function loadUsersData(): UserAccount[] {
           }
           return u;
         });
-        for (const initUser of INITIAL_USERS) {
-          const exists = list.some((u: UserAccount) => u.userId.toUpperCase() === initUser.userId.toUpperCase());
-          if (!exists) {
-            list.push(initUser);
-          }
+        // Hanya pastikan akun Administrator utama (9925045ZY) selalu ada;
+        // jangan menambahkan ulang akun lain yang sudah dihapus oleh admin.
+        const primaryAdmin = INITIAL_USERS[0];
+        if (!list.some((u: UserAccount) => u.userId.toUpperCase() === primaryAdmin.userId.toUpperCase())) {
+          list.unshift(primaryAdmin);
         }
         return list;
       }

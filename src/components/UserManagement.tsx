@@ -4,8 +4,11 @@ import {
   Users, UserPlus, Shield, ShieldCheck, Key, Search, Trash2, Edit, CheckCircle, 
   XCircle, RefreshCw, AlertTriangle, UserCheck, Lock, Building, Mail, Sparkles 
 } from 'lucide-react';
-import { saveUserToCloud, deleteUserFromCloud, subscribeToUsers } from '../lib/firebase';
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+import { db, saveUserToCloud, deleteUserFromCloud, subscribeToUsers, saveAppStateToCloud } from '../lib/firebase';
 import { INITIAL_USERS } from '../data/initialUsers';
+
+const PETUGAS_ROW_SEED_STORAGE_KEY = 'grow_petugasrow_seeded_v1';
 
 interface UserManagementProps {
   currentUser: UserAccount | null;
@@ -43,50 +46,123 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
   const [editError, setEditError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const hasCheckedPetugasRowSeedRef = React.useRef<boolean>(false);
+
+  const normalizeUserRole = (u: UserAccount): UserAccount => ({
+    ...u,
+    role: (u.role as string) === 'Supervisor Teknik' ? 'Team Leader Teknik' : u.role
+  });
+
+  const hasPetugasRowBeenSeededOnce = async (): Promise<boolean> => {
+    try {
+      if (localStorage.getItem(PETUGAS_ROW_SEED_STORAGE_KEY) === 'true') {
+        return true;
+      }
+    } catch {}
+    try {
+      const stateSnap = await getDoc(doc(db, 'app_state', 'global'));
+      if (stateSnap.exists() && stateSnap.data()?.petugasRowSeededV1 === true) {
+        try {
+          localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
+        } catch {}
+        return true;
+      }
+    } catch {
+      // Do not blindly auto-seed if Firestore check fails (e.g. offline/quota)
+      return true;
+    }
+    return false;
+  };
+
+  const markPetugasRowSeeded = () => {
+    try {
+      localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
+    } catch {}
+    saveAppStateToCloud({ petugasRowSeededV1: true }).catch(() => {});
+  };
+
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/users');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.users && data.users.length > 0) {
-          setUsers(data.users.map((u: UserAccount) => ({
-            ...u,
-            role: (u.role as string) === 'Supervisor Teknik' ? 'Team Leader Teknik' : u.role
-          })));
-          return;
-        }
+      const snap = await getDocs(collection(db, 'users'));
+      if (!snap.empty) {
+        const cloudList: UserAccount[] = [];
+        snap.forEach((d) => cloudList.push(normalizeUserRole(d.data() as UserAccount)));
+        setUsers(cloudList);
+        return;
       }
-    } catch (err) {
-      // Backend not running (e.g. Vercel static), fallback to initial
+    } catch {
+      // Fallback to local backend only if Firestore is unreachable/quota-limited
+      try {
+        const res = await fetch('/api/users');
+        if (res.ok) {
+          const data = await res.json();
+          if (data.users && data.users.length > 0) {
+            setUsers(data.users.map(normalizeUserRole));
+            return;
+          }
+        }
+      } catch {
+        // Ignore when offline/static
+      }
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchUsers();
-
-    // Subscribe to Firestore users collection in real time
+    // Subscribe to Firestore users collection as single authoritative live source
     const unsub = subscribeToUsers((cloudUsers) => {
-      if (cloudUsers && cloudUsers.length > 0) {
-        setUsers(cloudUsers.map((u: UserAccount) => ({
-          ...u,
-          role: (u.role as string) === 'Supervisor Teknik' ? 'Team Leader Teknik' : u.role
-        })));
+      const normalized = (cloudUsers || []).map(normalizeUserRole);
+      if (normalized.length > 0) {
+        setUsers(normalized);
         setLoading(false);
+
+        if (!hasCheckedPetugasRowSeedRef.current) {
+          hasCheckedPetugasRowSeedRef.current = true;
+          const hasPetugasRow = normalized.some(
+            (u) => u.userId.trim().toLowerCase() === 'petugasrow'
+          );
+          if (hasPetugasRow) {
+            try {
+              localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
+            } catch {}
+          } else {
+            const petugasRowPreset = INITIAL_USERS.find(
+              (u) => u.userId.toLowerCase() === 'petugasrow'
+            );
+            if (petugasRowPreset) {
+              hasPetugasRowBeenSeededOnce().then((alreadySeeded) => {
+                if (!alreadySeeded) {
+                  markPetugasRowSeeded();
+                  saveUserToCloud(petugasRowPreset).catch(() => {});
+                }
+              });
+            }
+          }
+        }
       } else {
-        // Seed initial users into Firestore on first setup
-        INITIAL_USERS.forEach((u) => {
-          saveUserToCloud(u).catch(() => {});
-        });
-        setUsers(INITIAL_USERS);
         setLoading(false);
+        if (!hasCheckedPetugasRowSeedRef.current) {
+          hasCheckedPetugasRowSeedRef.current = true;
+          hasPetugasRowBeenSeededOnce().then((alreadySeeded) => {
+            const usersToSeed = alreadySeeded
+              ? INITIAL_USERS.filter((u) => u.userId === '9925045ZY')
+              : INITIAL_USERS;
+            markPetugasRowSeeded();
+            usersToSeed.forEach((u) => {
+              saveUserToCloud(u).catch(() => {});
+            });
+            setUsers(usersToSeed);
+          });
+        }
       }
     }, () => {
-      // If error subscribing, fallback to initial users
-      setUsers(prev => prev.length > 0 ? prev : INITIAL_USERS);
-      setLoading(false);
+      // If Firestore subscription fails (e.g. quota exceeded), try local server then built-in presets
+      fetchUsers().finally(() => {
+        setUsers((prev) => (prev.length > 0 ? prev : INITIAL_USERS));
+        setLoading(false);
+      });
     });
 
     return () => unsub();
@@ -209,6 +285,11 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
       // Optimistic state update
       setUsers(prev => prev.filter(u => u.id !== deletingUser.id));
 
+      // Prevent deleted built-in petugasrow from ever being auto-reseeded
+      if (deletingUser.userId.trim().toLowerCase() === 'petugasrow') {
+        markPetugasRowSeeded();
+      }
+
       // Delete from Cloud Firestore
       await deleteUserFromCloud(deletingUser.id);
 
@@ -321,7 +402,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
           <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-4 rounded-xl shadow-md transition-colors">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">Team Leader &amp; Lapangan</div>
             <div className="text-2xl sm:text-3xl font-black text-sky-600 dark:text-sky-400 mt-1">
-              {users.filter(u => u.role === 'Team Leader Teknik' || u.role === 'Supervisor Teknik' || u.role === 'Petugas Yantek').length}
+              {users.filter(u => u.role === 'Team Leader Teknik' || u.role === 'Supervisor Teknik' || u.role === 'Petugas Yantek' || u.role === 'Petugas ROW').length}
             </div>
             <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">Operasional &amp; SPK</div>
           </div>

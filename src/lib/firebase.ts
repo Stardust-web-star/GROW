@@ -102,6 +102,7 @@ export interface AppSyncState {
   deletedSpanIds?: string[];
   feederColors?: string;
   baselineAllGreenV1?: boolean;
+  petugasRowSeededV1?: boolean;
 }
 
 export type SystemMetaState = AppSyncState;

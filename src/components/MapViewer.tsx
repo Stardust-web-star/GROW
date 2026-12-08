@@ -260,15 +260,28 @@ export const MapViewer: React.FC<MapViewerProps> = ({
   const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
 
   // Unified Map Object Layer Visibility State (Tiang, Kabel, Pohon)
+  // Khusus akun Petugas ROW, tampilan awal hanya menampilkan Pohon ROW (1/3)
   const [visibleLayers, setVisibleLayers] = useState<{
     poles: boolean;
     cables: boolean;
     trees: boolean;
-  }>({
-    poles: true,
-    cables: true,
-    trees: true,
-  });
+  }>(() =>
+    isPetugasRow
+      ? { poles: false, cables: false, trees: true }
+      : { poles: true, cables: true, trees: true }
+  );
+  const lastLayerUserKeyRef = useRef<string>(`${currentUser?.userId || 'anon'}:${isPetugasRow}`);
+  useEffect(() => {
+    const userKey = `${currentUser?.userId || 'anon'}:${isPetugasRow}`;
+    if (lastLayerUserKeyRef.current !== userKey) {
+      lastLayerUserKeyRef.current = userKey;
+      setVisibleLayers(
+        isPetugasRow
+          ? { poles: false, cables: false, trees: true }
+          : { poles: true, cables: true, trees: true }
+      );
+    }
+  }, [currentUser?.userId, isPetugasRow]);
   const [showLayerMenu, setShowLayerMenu] = useState<boolean>(false);
   const layerMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -276,6 +289,10 @@ export const MapViewer: React.FC<MapViewerProps> = ({
     (visibleLayers.poles ? 1 : 0) +
     (visibleLayers.cables ? 1 : 0) +
     (visibleLayers.trees ? 1 : 0);
+
+  const hasCustomLayerFilter = isPetugasRow
+    ? visibleLayers.poles || visibleLayers.cables || !visibleLayers.trees
+    : activeLayerCount < 3;
 
   const layerSummaryLabel = useMemo(() => {
     const { poles: p, cables: c, trees: t } = visibleLayers;
@@ -3010,16 +3027,24 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             {activeLayerCount === 0 && (
               <span className="font-bold text-rose-400">0 Layer</span>
             )}
-            {(searchQuery || selectedFeeder !== 'ALL' || showRowOnly || activeLayerCount < 3) && (
+            {(searchQuery || selectedFeeder !== 'ALL' || showRowOnly || hasCustomLayerFilter) && (
               <button
                 onClick={() => {
                   setSearchQuery('');
                   setSelectedFeeder('ALL');
                   setShowRowOnly(false);
-                  setVisibleLayers({ poles: true, cables: true, trees: true });
+                  setVisibleLayers(
+                    isPetugasRow
+                      ? { poles: false, cables: false, trees: true }
+                      : { poles: true, cables: true, trees: true }
+                  );
                 }}
                 className="ml-1 text-[11px] text-amber-300 hover:text-white underline cursor-pointer font-bold btn-tactile"
-                title="Reset semua filter & tampilkan semua layer"
+                title={
+                  isPetugasRow
+                    ? 'Reset filter & kembali ke tampilan awal Pohon ROW'
+                    : 'Reset semua filter & tampilkan semua layer'
+                }
               >
                 Reset
               </button>
