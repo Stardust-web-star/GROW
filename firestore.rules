@@ -171,8 +171,8 @@ service cloud.firestore {
     function isValidKmzUploadHistory(data) {
       return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
              data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 256 &&
-             data.targetType is string && data.targetType in ['tiang', 'pohon'] &&
-             data.importMode is string && data.importMode in ['gabung', 'master', 'pohon'] &&
+             data.targetType is string && data.targetType in ['tiang', 'pohon', 'kabel'] &&
+             data.importMode is string && data.importMode in ['gabung', 'master', 'pohon', 'kabel'] &&
              data.pointsCount is number && data.pointsCount >= 0 &&
              data.spansCount is number && data.spansCount >= 0 &&
              (!('photosCount' in data) || data.photosCount == null || (data.photosCount is number && data.photosCount >= 0)) &&

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { PoleData, CableSpan, MaintenanceWorkOrder, InspectionRecord, UserAccount, RowTreeInspection, KmzUploadHistoryRecord } from './types';
 import { INITIAL_POLES, INITIAL_SPANS, INITIAL_SPKS } from './data/initialPoles';
 import { applyPendingTreeCriticality } from './utils/treeProximity';
+import { normalizeFeederKey } from './utils/kmzParser';
 import { Navbar } from './components/Navbar';
 import { MapViewer } from './components/MapViewer';
 import { RowTreeInspectionManager } from './components/RowTreeInspectionManager';
@@ -1996,6 +1997,104 @@ export default function App() {
       return;
     }
 
+    // 4. If deleting a "Jaringan Kabel" file, immediately remove its imported cable spans too
+    if (targetItem?.targetType === 'kabel') {
+      const linkedSpanIdSet = new Set((linked?.spanIds || []).map((id) => id.trim().toLowerCase()));
+      const uploadedMs = targetItem.uploadedAt ? Date.parse(targetItem.uploadedAt) : NaN;
+      const allKnownSpans = [
+        ...spans,
+        ...baseSpansRef.current,
+        ...cloudSpansRef.current,
+        ...localSpansRef.current
+      ];
+
+      const matchedSpanIdsSet = new Set<string>();
+      const matchedPairKeysSet = new Set<string>();
+      const resolvePairKey = (s: CableSpan) => {
+        const a = (s.fromPoleId || '').trim().toLowerCase();
+        const b = (s.toPoleId || '').trim().toLowerCase();
+        return a < b ? `${a}<->${b}` : `${b}<->${a}`;
+      };
+
+      for (const s of allKnownSpans) {
+        if (!s?.id) continue;
+        const sIdLower = s.id.trim().toLowerCase();
+        const notesLower = (s.notes || '').toLowerCase();
+        const kblMatch = /^SPAN-KBL-(\d+)-/i.exec(s.id);
+        const spanMs = kblMatch ? Number(kblMatch[1]) : NaN;
+        const matchesFallbackTime =
+          Boolean(kblMatch) &&
+          Number.isFinite(uploadedMs) &&
+          Number.isFinite(spanMs) &&
+          Math.abs(uploadedMs - spanMs) <= 15 * 60_000 &&
+          candidateNames.some((n) => notesLower.includes(n) || notesLower.includes('tarikan kabel kmz'));
+
+        if (linkedSpanIdSet.has(sIdLower) || matchesFallbackTime) {
+          matchedSpanIdsSet.add(s.id);
+          matchedSpanIdsSet.add(sIdLower);
+          matchedPairKeysSet.add(resolvePairKey(s));
+        }
+      }
+
+      const matchedSpanIds = Array.from(matchedSpanIdsSet).filter((id) => !id.includes('<->'));
+      if (matchedSpanIds.length > 0 || matchedPairKeysSet.size > 0) {
+        for (const id of matchedSpanIds) {
+          deletedSpanIdsRef.current.add(id);
+          deletedSpanIdsRef.current.add(id.toLowerCase());
+          localDeletedSpanIdsRef.current.add(id);
+          localDeletedSpanIdsRef.current.add(id.toLowerCase());
+        }
+        for (const pk of matchedPairKeysSet) {
+          deletedSpanIdsRef.current.add(pk);
+          localDeletedSpanIdsRef.current.add(pk);
+        }
+        void persistCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current));
+
+        const filterOut = (s: CableSpan) => {
+          const sIdLower = (s.id || '').trim().toLowerCase();
+          return (
+            !matchedSpanIdsSet.has(s.id) &&
+            !matchedSpanIdsSet.has(sIdLower) &&
+            !matchedPairKeysSet.has(resolvePairKey(s))
+          );
+        };
+
+        baseSpansRef.current = baseSpansRef.current.filter(filterOut);
+        cloudSpansRef.current = cloudSpansRef.current.filter(filterOut);
+        localSpansRef.current = localSpansRef.current.filter(filterOut);
+        void persistCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
+        recomputeMergedState();
+      }
+
+      if (historyLinkedItemsRef.current[historyId]) {
+        delete historyLinkedItemsRef.current[historyId];
+        void persistCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
+      }
+
+      await Promise.race([
+        fetch('/api/spans/bulk-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ spanIds: matchedSpanIds }),
+          keepalive: true
+        }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 400))
+      ]);
+
+      void Promise.allSettled([
+        deleteKmzUploadHistoryFromCloud(historyId).catch(() => {}),
+        matchedSpanIds.length > 0
+          ? deleteSpansBatchFromCloud(matchedSpanIds).catch(() => {})
+          : Promise.resolve(),
+        matchedSpanIds.length > 0
+          ? saveAppStateToCloud({
+              deletedSpanIds: Array.from(deletedSpanIdsRef.current)
+            }).catch(() => {})
+          : Promise.resolve()
+      ]);
+      return;
+    }
+
     if (historyLinkedItemsRef.current[historyId]) {
       delete historyLinkedItemsRef.current[historyId];
       void persistCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
@@ -2342,6 +2441,198 @@ export default function App() {
       handleSelectTab('map');
     } catch (err) {
       console.error('Error importing KMZ trees:', err);
+    }
+  };
+
+  const handleImportKmzCables = async (
+    importedSpans: CableSpan[],
+    replaceMatchedFeeders: boolean,
+    affectedFeeders: string[],
+    connectedPolesCount: number,
+    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
+  ) => {
+    try {
+      if (importedSpans.length === 0) return;
+
+      const nowIso = new Date().toISOString();
+      const historyId = `UPL-${Date.now()}`;
+      const fileName = fileMeta?.fileName || 'Uploaded_Jaringan_Kabel.kmz';
+
+      const stampedSpans: CableSpan[] = importedSpans.map((s) => {
+        const { autoCriticalByTree: _ignored, ...cleanSpan } = s;
+        return {
+          ...cleanSpan,
+          updatedAt: cleanSpan.updatedAt || nowIso
+        };
+      });
+
+      const poleByAlias = new Map<string, PoleData>();
+      for (const p of [...poles, ...basePolesRef.current, ...cloudPolesRef.current, ...localPolesRef.current]) {
+        if (p.id) poleByAlias.set(p.id.trim().toLowerCase(), p);
+        if (p.code) poleByAlias.set(p.code.trim().toLowerCase(), p);
+      }
+
+      const resolveCanonicalPairKey = (s: CableSpan) => {
+        const fromPole = poleByAlias.get((s.fromPoleId || '').trim().toLowerCase());
+        const toPole = poleByAlias.get((s.toPoleId || '').trim().toLowerCase());
+        const a = (fromPole?.id || s.fromPoleId || '').trim().toLowerCase();
+        const b = (toPole?.id || s.toPoleId || '').trim().toLowerCase();
+        return a < b ? `${a}<->${b}` : `${b}<->${a}`;
+      };
+
+      const newPairKeys = new Set(stampedSpans.map(resolveCanonicalPairKey));
+      const replacedSpanIdsToDelete: string[] = [];
+
+      if (replaceMatchedFeeders && affectedFeeders.length > 0) {
+        const affectedFeederKeys = new Set(affectedFeeders.map((f) => normalizeFeederKey(f)).filter(Boolean));
+        const allKnownSpans = [
+          ...baseSpansRef.current,
+          ...cloudSpansRef.current,
+          ...localSpansRef.current,
+          ...spans
+        ];
+
+        const isSpanInAffectedFeeders = (s: CableSpan) => {
+          const spanFeederKey = normalizeFeederKey(s.feeder);
+          const fromPole = poleByAlias.get((s.fromPoleId || '').trim().toLowerCase());
+          const toPole = poleByAlias.get((s.toPoleId || '').trim().toLowerCase());
+          const fromFeederKey = normalizeFeederKey(fromPole?.feeder);
+          const toFeederKey = normalizeFeederKey(toPole?.feeder);
+          return (
+            (spanFeederKey && affectedFeederKeys.has(spanFeederKey)) ||
+            (fromFeederKey && affectedFeederKeys.has(fromFeederKey)) ||
+            (toFeederKey && affectedFeederKeys.has(toFeederKey))
+          );
+        };
+
+        for (const existing of allKnownSpans) {
+          if (!isSpanInAffectedFeeders(existing)) continue;
+          const pairKey = resolveCanonicalPairKey(existing);
+          if (!newPairKeys.has(pairKey)) {
+            if (existing.id) {
+              replacedSpanIdsToDelete.push(existing.id);
+              deletedSpanIdsRef.current.add(existing.id);
+              deletedSpanIdsRef.current.add(existing.id.toLowerCase());
+              localDeletedSpanIdsRef.current.add(existing.id);
+              localDeletedSpanIdsRef.current.add(existing.id.toLowerCase());
+            }
+            deletedSpanIdsRef.current.add(pairKey);
+            localDeletedSpanIdsRef.current.add(pairKey);
+          }
+        }
+
+        const keepNonReplaced = (s: CableSpan) => !isSpanInAffectedFeeders(s);
+        baseSpansRef.current = baseSpansRef.current.filter(keepNonReplaced);
+        cloudSpansRef.current = cloudSpansRef.current.filter(keepNonReplaced);
+        localSpansRef.current = localSpansRef.current.filter(keepNonReplaced);
+      }
+
+      // Unblock all newly created/adjusted span IDs and alias pairs from deletion ledger
+      for (const s of stampedSpans) {
+        if (s.id) {
+          deletedSpanIdsRef.current.delete(s.id);
+          deletedSpanIdsRef.current.delete(s.id.toLowerCase());
+          localDeletedSpanIdsRef.current.delete(s.id);
+          localDeletedSpanIdsRef.current.delete(s.id.toLowerCase());
+        }
+        const fromPole = poleByAlias.get((s.fromPoleId || '').trim().toLowerCase());
+        const toPole = poleByAlias.get((s.toPoleId || '').trim().toLowerCase());
+        const fromAliases = Array.from(new Set([s.fromPoleId, fromPole?.id, fromPole?.code].filter(Boolean).map((x) => String(x).trim().toLowerCase())));
+        const toAliases = Array.from(new Set([s.toPoleId, toPole?.id, toPole?.code].filter(Boolean).map((x) => String(x).trim().toLowerCase())));
+        for (const f of fromAliases) {
+          for (const t of toAliases) {
+            const pair = f < t ? `${f}<->${t}` : `${t}<->${f}`;
+            deletedSpanIdsRef.current.delete(pair);
+            localDeletedSpanIdsRef.current.delete(pair);
+          }
+        }
+      }
+
+      // Merge stamped spans into localSpansRef & update existing base/cloud spans matching those pairs
+      localSpansRef.current = mergeSpansWithCloud(
+        localSpansRef.current,
+        stampedSpans,
+        deletedSpanIdsRef.current
+      );
+      baseSpansRef.current = baseSpansRef.current.filter((s) => !newPairKeys.has(resolveCanonicalPairKey(s)));
+      cloudSpansRef.current = cloudSpansRef.current.filter((s) => !newPairKeys.has(resolveCanonicalPairKey(s)));
+
+      historyLinkedItemsRef.current = {
+        ...historyLinkedItemsRef.current,
+        [historyId]: {
+          spanIds: stampedSpans.map((s) => s.id).filter(Boolean),
+          originalFileName: fileName,
+          uploadedAt: nowIso
+        }
+      };
+
+      const storagePromises = [
+        persistCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current),
+        persistCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current)),
+        persistCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current)
+      ];
+
+      recomputeMergedState();
+
+      const serverImportPromise = fetch('/api/spans/bulk-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          spans: stampedSpans,
+          replaceMatchedFeeders,
+          affectedFeeders
+        }),
+        keepalive: true
+      }).catch(() => {});
+
+      const uniqueReplacedDeleteIds = Array.from(new Set(replacedSpanIdsToDelete));
+      const cloudTasks: Promise<unknown>[] = [
+        saveSpansBatchToCloud(stampedSpans).catch((err) => {
+          console.error('Error batch saving KMZ cable spans to Cloud Firestore:', err);
+        })
+      ];
+      if (uniqueReplacedDeleteIds.length > 0) {
+        cloudTasks.push(
+          deleteSpansBatchFromCloud(uniqueReplacedDeleteIds).catch(() => {}),
+          saveAppStateToCloud({
+            deletedSpanIds: Array.from(deletedSpanIdsRef.current)
+          }).catch(() => {})
+        );
+      }
+
+      const uniqueFeeders = affectedFeeders.length > 0
+        ? affectedFeeders
+        : Array.from(new Set(stampedSpans.map((s) => s.feeder).filter((f): f is string => Boolean(f))));
+
+      const historyPromise = recordKmzUploadHistory({
+        id: historyId,
+        fileName,
+        fileSizeBytes: fileMeta?.fileSizeBytes,
+        targetType: 'kabel',
+        importMode: 'kabel',
+        pointsCount: connectedPolesCount,
+        spansCount: stampedSpans.length,
+        photosCount: fileMeta?.photosCount,
+        feederSummary:
+          uniqueFeeders.slice(0, 4).join(', ') +
+          (uniqueFeeders.length > 4 ? ` (+${uniqueFeeders.length - 4} lainnya)` : ''),
+        uploadedByUserId: currentUser?.userId || '9925045ZY',
+        uploadedByName: currentUser?.name || 'Administrator',
+        uploadedAt: nowIso,
+        notes: replaceMatchedFeeders
+          ? 'Penyesuaian Tarikan Kabel per Penyulang'
+          : 'Gabung Tarikan Kabel KMZ'
+      });
+
+      await Promise.allSettled([...storagePromises, serverImportPromise]);
+      await Promise.race([
+        Promise.allSettled([historyPromise, ...cloudTasks]),
+        new Promise((resolve) => setTimeout(resolve, 2500))
+      ]);
+
+      handleSelectTab('map');
+    } catch (err) {
+      console.error('Error importing KMZ cable routes:', err);
     }
   };
 
@@ -3153,6 +3444,9 @@ export default function App() {
             <KmzUploader
               onImportSuccess={handleImportKmzPoles}
               onImportTreesSuccess={handleImportKmzTrees}
+              onImportCablesSuccess={handleImportKmzCables}
+              existingPoles={poles}
+              existingSpans={spans}
               onLoadSampleKmz={() => {
                 fetchPoles();
                 handleSelectTab('map');
