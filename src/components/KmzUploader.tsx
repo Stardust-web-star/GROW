@@ -1,10 +1,9 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { parseKmzOrKmlFile, snapCableRoutesToPoles } from '../utils/kmzParser';
+import { parseKmzOrKmlFile } from '../utils/kmzParser';
 import {
   PoleData,
   CableSpan,
   RowTreeInspection,
-  KmzCableRoute,
   KmzUploadTargetType,
   KmzUploadHistoryRecord
 } from '../types';
@@ -19,7 +18,6 @@ import {
   Layers,
   ShieldCheck,
   TreePine,
-  Cable,
   History,
   MapPin,
   Trash2,
@@ -46,15 +44,6 @@ interface KmzUploaderProps {
     trees: RowTreeInspection[],
     fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
   ) => Promise<void> | void;
-  onImportCablesSuccess?: (
-    spans: CableSpan[],
-    replaceMatchedFeeders: boolean,
-    affectedFeeders: string[],
-    connectedPolesCount: number,
-    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
-  ) => Promise<void> | void;
-  existingPoles?: PoleData[];
-  existingSpans?: CableSpan[];
   onLoadSampleKmz: () => void;
   onRestoreMasterData?: () => Promise<void> | void;
   onUpdateMasterData?: (newName: string, newNotes?: string) => Promise<void> | void;
@@ -118,9 +107,6 @@ function formatUploadTimestamp(iso?: string): string {
 export const KmzUploader: React.FC<KmzUploaderProps> = ({
   onImportSuccess,
   onImportTreesSuccess,
-  onImportCablesSuccess,
-  existingPoles = [],
-  existingSpans = [],
   onLoadSampleKmz,
   onRestoreMasterData,
   onUpdateMasterData,
@@ -147,7 +133,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
     poles: PoleData[];
     spans: CableSpan[];
     trees: RowTreeInspection[];
-    cableRoutes: KmzCableRoute[];
     photosCount: number;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -164,11 +149,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
   const [treeExecutor, setTreeExecutor] = useState<string>('Tim Putih');
   const [treeStatusMode, setTreeStatusMode] = useState<'AUTO' | 'Belum Eksekusi' | 'Sudah Eksekusi'>('AUTO');
 
-  // Cable route import config options
-  const [cableFeederOverride, setCableFeederOverride] = useState<string>('AUTO');
-  const [cableSnapTolerance, setCableSnapTolerance] = useState<number>(55);
-  const [cableConductorOverride, setCableConductorOverride] = useState<string>('AUTO');
-
   // Master Data card inline edit & delete confirmation states
   const [isEditingMaster, setIsEditingMaster] = useState(false);
   const [editMasterName, setEditMasterName] = useState('');
@@ -178,7 +158,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
   const [isDeletingMaster, setIsDeletingMaster] = useState(false);
 
   // History list filters, inline edit & inline delete confirmation
-  const [historyFilter, setHistoryFilter] = useState<'all' | 'tiang' | 'pohon' | 'kabel'>('all');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'tiang' | 'pohon'>('all');
   const [historySearch, setHistorySearch] = useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
@@ -201,15 +181,9 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
 
     try {
       const result = await parseKmzOrKmlFile(file);
-      const cableRoutes = result.cableRoutes || [];
-      if (result.poles.length === 0 && cableRoutes.length === 0) {
-        setErrorMsg(
-          'Tidak ditemukan titik koordinat (Placemark) maupun jalur garis kabel (LineString) di dalam file KMZ/KML ini.'
-        );
+      if (result.poles.length === 0) {
+        setErrorMsg('Tidak ditemukan titik koordinat (Placemark) di dalam file KMZ/KML ini.');
       } else {
-        if (result.poles.length === 0 && cableRoutes.length > 0 && uploadTarget !== 'kabel') {
-          setUploadTarget('kabel');
-        }
         const computedPhotos =
           typeof result.photosCount === 'number'
             ? result.photosCount
@@ -223,7 +197,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           poles: result.poles,
           spans: result.spans,
           trees: result.trees || [],
-          cableRoutes,
           photosCount: computedPhotos
         });
       }
@@ -278,54 +251,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
     return [...withPhotos, ...withoutPhotos].slice(0, 8);
   }, [preparedTrees]);
 
-  const candidatePolesForCableSnap = useMemo(() => {
-    return existingPoles.length > 0 ? existingPoles : parsedData?.poles || [];
-  }, [existingPoles, parsedData?.poles]);
-
-  const cableFeederOptions = useMemo(() => {
-    const merged = new Set<string>(FEEDER_OVERRIDE_OPTIONS.filter((f) => f !== 'AUTO'));
-    candidatePolesForCableSnap.forEach((p) => {
-      if (p.feeder && p.feeder.trim()) merged.add(p.feeder.trim());
-    });
-    (parsedData?.cableRoutes || []).forEach((r) => {
-      if (r.feeder && r.feeder.trim()) merged.add(r.feeder.trim());
-    });
-    return Array.from(merged);
-  }, [candidatePolesForCableSnap, parsedData?.cableRoutes]);
-
-  const poleCodeById = useMemo(() => {
-    const map = new Map<string, string>();
-    candidatePolesForCableSnap.forEach((p) => {
-      if (p.id) map.set(p.id, p.code || p.id);
-    });
-    return map;
-  }, [candidatePolesForCableSnap]);
-
-  const cableSnapResult = useMemo(() => {
-    if (!parsedData || parsedData.cableRoutes.length === 0) {
-      return {
-        spans: [] as CableSpan[],
-        connectedPoleIds: [] as string[],
-        affectedFeeders: [] as string[],
-        routeSummaries: [],
-        unmatchedRoutesCount: 0
-      };
-    }
-    return snapCableRoutesToPoles(parsedData.cableRoutes, candidatePolesForCableSnap, {
-      feederOverride: cableFeederOverride,
-      conductorOverride: cableConductorOverride,
-      snapToleranceMeters: cableSnapTolerance,
-      existingSpans
-    });
-  }, [
-    parsedData,
-    candidatePolesForCableSnap,
-    cableFeederOverride,
-    cableConductorOverride,
-    cableSnapTolerance,
-    existingSpans
-  ]);
-
   const applyPolesToMap = async (replace: boolean) => {
     if (!parsedData || isImporting) return;
     setIsImporting(true);
@@ -354,26 +279,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
     }
   };
 
-  const applyCablesToMap = async (replaceMatchedFeeders: boolean) => {
-    if (!parsedData || !onImportCablesSuccess || isImporting || cableSnapResult.spans.length === 0) return;
-    setIsImporting(true);
-    try {
-      await onImportCablesSuccess(
-        cableSnapResult.spans,
-        replaceMatchedFeeders,
-        cableSnapResult.affectedFeeders,
-        cableSnapResult.connectedPoleIds.length,
-        {
-          fileName: parsedData.fileName,
-          fileSizeBytes: parsedData.fileSizeBytes,
-          photosCount: parsedData.photosCount
-        }
-      );
-    } finally {
-      setIsImporting(false);
-    }
-  };
-
   const filteredHistory = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
     return uploadHistory.filter((item) => {
@@ -390,7 +295,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
 
   const tiangHistoryCount = uploadHistory.filter((h) => h.targetType === 'tiang').length;
   const pohonHistoryCount = uploadHistory.filter((h) => h.targetType === 'pohon').length;
-  const kabelHistoryCount = uploadHistory.filter((h) => h.targetType === 'kabel').length;
 
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6 sm:space-y-8 text-slate-900 dark:text-slate-100 transition-colors pb-24 md:pb-8">
@@ -409,7 +313,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           Unggah File Koordinat KMZ / KML
         </h2>
         <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-3xl leading-relaxed">
-          Aplikasi secara otomatis membaca titik koordinat dan jalur garis dari file <code className="bg-slate-200 dark:bg-slate-800 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 rounded font-mono text-xs">.kmz</code> atau <code className="bg-slate-200 dark:bg-slate-800 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 rounded font-mono text-xs">.kml</code> Google Earth Pro. Pilih target sebagai <b>Titik Lokasi Tiang</b>, <b>Titik Lokasi Pohon</b>, atau <b>Jaringan Kabel</b> untuk menyelaraskan tarikan kabel antar tiang sesuai penyulangnya.
+          Aplikasi secara otomatis membaca titik koordinat GPS dari file <code className="bg-slate-200 dark:bg-slate-800 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 rounded font-mono text-xs">.kmz</code> atau <code className="bg-slate-200 dark:bg-slate-800 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 rounded font-mono text-xs">.kml</code> yang Anda buat pada Google Earth Pro. Anda dapat memilih untuk menjadikan titik koordinat tersebut sebagai <b>Titik Lokasi Tiang</b> ataupun <b>Titik Lokasi Pohon (ROW)</b>.
         </p>
       </div>
 
@@ -682,8 +586,8 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           <span className="text-[11px] text-slate-500 dark:text-slate-400">Pilih target lokasi &amp; tarik atau pilih file dari komputer</span>
         </div>
 
-        {/* Target Destination Selector: Tiang vs Pohon vs Kabel */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {/* Target Destination Selector: Tiang vs Pohon */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => setUploadTarget('tiang')}
@@ -741,35 +645,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
               </p>
             </div>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setUploadTarget('kabel')}
-            className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3 ${
-              uploadTarget === 'kabel'
-                ? 'bg-sky-500/12 dark:bg-sky-500/15 border-sky-500/70 shadow-md ring-1 ring-sky-500/30'
-                : 'bg-white dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-            }`}
-          >
-            <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-              uploadTarget === 'kabel'
-                ? 'bg-sky-500 text-slate-950'
-                : 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400'
-            }`}>
-              <Cable className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-black text-slate-900 dark:text-white">Jaringan Kabel</span>
-                {uploadTarget === 'kabel' && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-500 text-slate-950">Dipilih</span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                Sesuaikan tarikan kabel antar tiang secara otomatis sesuai jalur penyulang file KMZ.
-              </p>
-            </div>
-          </button>
         </div>
 
         <div
@@ -780,19 +655,13 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
             isDragging
               ? uploadTarget === 'pohon'
                 ? 'border-emerald-500 bg-emerald-500/10'
-                : uploadTarget === 'kabel'
-                  ? 'border-sky-500 bg-sky-500/10'
-                  : 'border-amber-500 bg-amber-500/10'
+                : 'border-amber-500 bg-amber-500/10'
               : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/60 hover:border-slate-400 dark:hover:border-slate-500 shadow-md'
           }`}
         >
           <div className="max-w-md mx-auto space-y-4">
             <div className={`w-16 h-16 bg-slate-100 dark:bg-slate-800 rounded-2xl flex items-center justify-center mx-auto shadow-md ${
-              uploadTarget === 'pohon'
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : uploadTarget === 'kabel'
-                  ? 'text-sky-600 dark:text-sky-400'
-                  : 'text-amber-600 dark:text-amber-400'
+              uploadTarget === 'pohon' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
             }`}>
               <Upload className="w-8 h-8" />
             </div>
@@ -803,31 +672,15 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 Mendukung format <b>.kmz</b> dan <b>.kml</b> hasil ekspor Google Earth Pro ULP Baguala • Target saat ini:{' '}
-                <span className={`font-bold ${
-                  uploadTarget === 'pohon'
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : uploadTarget === 'kabel'
-                      ? 'text-sky-600 dark:text-sky-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                }`}>
-                  {uploadTarget === 'pohon'
-                    ? 'Titik Lokasi Pohon'
-                    : uploadTarget === 'kabel'
-                      ? 'Jaringan Kabel'
-                      : 'Titik Lokasi Tiang'}
+                <span className={`font-bold ${uploadTarget === 'pohon' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                  {uploadTarget === 'pohon' ? 'Titik Lokasi Pohon' : 'Titik Lokasi Tiang'}
                 </span>
               </p>
             </div>
 
             <div className="pt-2">
               <label className="cursor-pointer inline-flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-white font-semibold text-xs px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 shadow-sm transition-all active:scale-95">
-                <FileCode className={`w-4 h-4 ${
-                  uploadTarget === 'pohon'
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : uploadTarget === 'kabel'
-                      ? 'text-sky-600 dark:text-sky-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                }`} />
+                <FileCode className={`w-4 h-4 ${uploadTarget === 'pohon' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`} />
                 <span>Pilih File Dari Komputer</span>
                 <input
                   type="file"
@@ -852,7 +705,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           <RefreshCw className="w-6 h-6 animate-spin text-amber-500 dark:text-amber-400" />
           <div>
             <div className="font-bold text-sm text-slate-900 dark:text-white">Sedang Mengekstrak File KMZ...</div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Membaca doc.kml, mengurai koordinat GPS, jalur kabel LineString, foto eviden, dan menyiapkan pratinjau.</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Membaca doc.kml, mengurai koordinat GPS, mengekstrak foto eviden, dan menyiapkan titik lokasi.</div>
           </div>
         </div>
       )}
@@ -881,7 +734,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
             </div>
 
             {/* Target Switcher Inside Preview */}
-            <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-2 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setUploadTarget('tiang')}
@@ -905,18 +758,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
               >
                 <TreePine className="w-3.5 h-3.5" />
                 <span>Titik Lokasi Pohon</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setUploadTarget('kabel')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  uploadTarget === 'kabel'
-                    ? 'bg-sky-500 text-slate-950 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Cable className="w-3.5 h-3.5" />
-                <span>Jaringan Kabel</span>
               </button>
             </div>
           </div>
@@ -1059,7 +900,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                 </div>
               </div>
             </>
-          ) : uploadTarget === 'pohon' ? (
+          ) : (
             <>
               {/* Tree Import Config Options */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-emerald-50/70 dark:bg-emerald-950/20 p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 text-xs">
@@ -1235,234 +1076,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                 </div>
               </div>
             </>
-          ) : (
-            <>
-              {/* Cable Route Import Config Options */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-sky-50/70 dark:bg-sky-950/20 p-3.5 rounded-xl border border-sky-200 dark:border-sky-500/30 text-xs">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                    Penyulang Target
-                  </label>
-                  <select
-                    value={cableFeederOverride}
-                    onChange={(e) => setCableFeederOverride(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
-                  >
-                    <option value="AUTO">Otomatis Sesuai Penyulang File KMZ</option>
-                    {cableFeederOptions.map((f) => (
-                      <option key={f} value={f}>{f}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                    Radius Pencocokan Tiang (Snap)
-                  </label>
-                  <select
-                    value={cableSnapTolerance}
-                    onChange={(e) => setCableSnapTolerance(Number(e.target.value))}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
-                  >
-                    <option value={30}>30 meter (Presisi Ketat)</option>
-                    <option value={55}>55 meter (Standar - Disarankan)</option>
-                    <option value={90}>90 meter (Toleransi Lebar)</option>
-                    <option value={140}>140 meter (Jalur Offset Jauh)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                    Jenis Konduktor Kabel
-                  </label>
-                  <select
-                    value={cableConductorOverride}
-                    onChange={(e) => setCableConductorOverride(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
-                  >
-                    <option value="AUTO">Otomatis (Sesuai File / Tipe Tiang)</option>
-                    <option value="AACS 150 mm²">AACS 150 mm² (SUTM 20 kV)</option>
-                    <option value="MVTIC 3x150 mm²">MVTIC 3x150 mm²</option>
-                    <option value="TIC 3x70+1x50">TIC 3x70+1x50 (SUTR)</option>
-                  </select>
-                </div>
-              </div>
-
-              {parsedData.cableRoutes.length === 0 ? (
-                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200">
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                    <div>
-                      <div className="font-bold">File ini tidak berisi jalur garis kabel (&lt;LineString&gt; Path).</div>
-                      <p className="text-[11px] opacity-90 mt-0.5">
-                        Untuk menyesuaikan tarikan kabel, unggah file KMZ/KML dari Google Earth yang memuat objek <b>Path / LineString</b> jalur jaringan.
-                      </p>
-                    </div>
-                  </div>
-                  {parsedData.poles.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setUploadTarget('tiang')}
-                      className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] cursor-pointer hover:bg-amber-400"
-                    >
-                      Beralih ke Titik Tiang ({parsedData.poles.length})
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {/* Cable Action Row */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950/70 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                    <div className="text-xs text-slate-600 dark:text-slate-300 max-w-md">
-                      Sistem mencocokkan jalur garis KMZ dengan <b className="text-sky-600 dark:text-sky-400">{candidatePolesForCableSnap.length.toLocaleString('id-ID')} titik tiang</b> aktif sesuai penyulangnya dan menyambungkan kabel antar tiang secara berurutan.
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isImporting || !onImportCablesSuccess || cableSnapResult.spans.length === 0}
-                        onClick={() => applyCablesToMap(false)}
-                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 text-xs font-semibold px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 transition-all cursor-pointer disabled:opacity-50"
-                      >
-                        {isImporting ? 'Menyimpan...' : 'Gabungkan Bentangan Baru'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isImporting || !onImportCablesSuccess || cableSnapResult.spans.length === 0}
-                        onClick={() => applyCablesToMap(true)}
-                        className="bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold text-xs px-5 py-2.5 rounded-xl flex items-center gap-2 shadow-lg transition-all cursor-pointer active:scale-95 disabled:opacity-50"
-                        title="Perbarui seluruh tarikan kabel pada penyulang terkait sesuai jalur KMZ ini"
-                      >
-                        <Cable className="w-4 h-4 text-slate-950" />
-                        <span>
-                          {isImporting
-                            ? 'Menyesuaikan Kabel...'
-                            : `Sesuaikan ${cableSnapResult.spans.length} Bentangan Kabel`}
-                        </span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Cable Stats Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-                    <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">Jalur LineString KMZ</span>
-                      <div className="text-2xl font-black text-sky-600 dark:text-sky-400">
-                        {parsedData.cableRoutes.length} Jalur
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">Bentangan Terbentuk</span>
-                      <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-                        {cableSnapResult.spans.length} Span
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">Tiang Terhubung</span>
-                      <div className="text-2xl font-black text-amber-600 dark:text-amber-400">
-                        {cableSnapResult.connectedPoleIds.length} Tiang
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">Penyulang Terkait</span>
-                      <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
-                        {cableSnapResult.affectedFeeders.length} Penyulang
-                      </div>
-                    </div>
-                  </div>
-
-                  {cableSnapResult.spans.length === 0 && (
-                    <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3.5 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2.5">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                      <span>
-                        Belum ada pasangan tiang yang cocok dengan jalur kabel pada radius <b>{cableSnapTolerance}m</b>. Coba perlebar <b>Radius Pencocokan Tiang</b> atau pilih <b>Penyulang Target</b> secara manual di atas.
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Route Matching Summary */}
-                  {cableSnapResult.routeSummaries.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="font-bold text-xs text-slate-700 dark:text-slate-300">
-                        Ringkasan Jalur Kabel &amp; Penyulang ({cableSnapResult.routeSummaries.length} Jalur):
-                      </h4>
-                      <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl max-h-56 overflow-y-auto">
-                        <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
-                          <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-800 sticky top-0">
-                            <tr>
-                              <th className="p-2.5">Nama Jalur KMZ</th>
-                              <th className="p-2.5">Penyulang</th>
-                              <th className="p-2.5">Panjang Jalur</th>
-                              <th className="p-2.5">Tiang Cocok</th>
-                              <th className="p-2.5">Bentangan Kabel</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-                            {cableSnapResult.routeSummaries.slice(0, 12).map((rs) => (
-                              <tr key={rs.routeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                <td className="p-2.5 font-bold text-slate-900 dark:text-white">{rs.routeName}</td>
-                                <td className="p-2.5 font-medium text-sky-700 dark:text-sky-300">{rs.feeder}</td>
-                                <td className="p-2.5 font-mono text-[11px]">{rs.totalRouteMeters.toLocaleString('id-ID')} m</td>
-                                <td className="p-2.5 font-bold">{rs.matchedPolesCount} Tiang</td>
-                                <td className="p-2.5">
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    rs.generatedSpansCount > 0
-                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30'
-                                      : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
-                                  }`}>
-                                    {rs.generatedSpansCount} Span
-                                  </span>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Sample Snapped Spans Preview */}
-                  {cableSnapResult.spans.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="font-bold text-xs text-slate-700 dark:text-slate-300">
-                        Pratinjau Sampel Tarikan Kabel Antar Tiang:
-                      </h4>
-                      <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-                        <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
-                          <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-800">
-                            <tr>
-                              <th className="p-3">Dari Tiang</th>
-                              <th className="p-3">Ke Tiang</th>
-                              <th className="p-3">Penyulang</th>
-                              <th className="p-3">Konduktor</th>
-                              <th className="p-3">Panjang Span</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-                            {cableSnapResult.spans.slice(0, 8).map((sp) => (
-                              <tr key={sp.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                <td className="p-3 font-bold text-slate-900 dark:text-white">
-                                  {poleCodeById.get(sp.fromPoleId) || sp.fromPoleId}
-                                </td>
-                                <td className="p-3 font-bold text-slate-900 dark:text-white">
-                                  {poleCodeById.get(sp.toPoleId) || sp.toPoleId}
-                                </td>
-                                <td className="p-3 text-sky-700 dark:text-sky-300 font-medium">{sp.feeder || '-'}</td>
-                                <td className="p-3 font-mono text-[11px]">{sp.conductorType}</td>
-                                <td className="p-3 font-bold">{sp.lengthMeters} m</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </>
           )}
 
         </div>
@@ -1485,7 +1098,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Catatan file .KMZ / .KML yang diimpor sebagai Titik Tiang, Titik Pohon, maupun Jaringan Kabel.
+                Catatan file .KMZ / .KML yang diimpor sebagai Titik Lokasi Tiang maupun Titik Lokasi Pohon.
               </p>
             </div>
           </div>
@@ -1526,17 +1139,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
               >
                 Pohon ({pohonHistoryCount})
               </button>
-              <button
-                type="button"
-                onClick={() => setHistoryFilter('kabel')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  historyFilter === 'kabel'
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Kabel ({kabelHistoryCount})
-              </button>
             </div>
           </div>
         </div>
@@ -1564,7 +1166,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
               {uploadHistory.length === 0
-                ? 'Setiap file .KMZ atau .KML yang Anda unggah sebagai Titik Lokasi Tiang, Titik Lokasi Pohon, atau Jaringan Kabel akan otomatis tersimpan di sini.'
+                ? 'Setiap file .KMZ atau .KML yang Anda unggah sebagai Titik Lokasi Tiang atau Titik Lokasi Pohon akan otomatis tersimpan di sini.'
                 : 'Coba ubah filter tipe atau kata kunci pencarian.'}
             </p>
           </div>
@@ -1572,7 +1174,6 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
           <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
             {filteredHistory.map((item) => {
               const isTree = item.targetType === 'pohon';
-              const isCable = item.targetType === 'kabel';
               const isMasterItem = item.importMode === 'master';
               const isGabungTiangItem = item.targetType === 'tiang' && item.importMode === 'gabung';
               const isActiveMasterItem = isMasterItem && hasActiveMaster;
@@ -1593,21 +1194,11 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                       <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                         isTree
                           ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25'
-                          : isCable
-                            ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/25'
-                            : isMasterItem
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
+                          : isMasterItem
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
                       }`}>
-                        {isTree ? (
-                          <TreePine className="w-4 h-4" />
-                        ) : isCable ? (
-                          <Cable className="w-4 h-4" />
-                        ) : isMasterItem ? (
-                          <ShieldCheck className="w-4 h-4" />
-                        ) : (
-                          <Zap className="w-4 h-4" />
-                        )}
+                        {isTree ? <TreePine className="w-4 h-4" /> : isMasterItem ? <ShieldCheck className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1617,11 +1208,9 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                             isTree
                               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/30'
-                              : isCable
-                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-500/30'
-                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-500/30'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-500/30'
                           }`}>
-                            {isTree ? 'Titik Lokasi Pohon' : isCable ? 'Jaringan Kabel' : 'Titik Lokasi Tiang'}
+                            {isTree ? 'Titik Lokasi Pohon' : 'Titik Lokasi Tiang'}
                           </span>
                           <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                             isMasterItem
@@ -1632,9 +1221,7 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                               ? 'Master Data'
                               : item.importMode === 'pohon'
                                 ? 'Peta Pohon ROW'
-                                : item.importMode === 'kabel'
-                                  ? 'Penyesuaian Kabel'
-                                  : 'Gabung Data'}
+                                : 'Gabung Data'}
                           </span>
                           {isActiveMasterItem && (
                             <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-600 text-white">
@@ -1645,17 +1232,8 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                           <span className="font-semibold text-slate-700 dark:text-slate-200">
-                            {isCable ? (
-                              <>
-                                {item.spansCount.toLocaleString('id-ID')} Bentangan Kabel
-                                {item.pointsCount > 0 ? ` • ${item.pointsCount.toLocaleString('id-ID')} Tiang Terhubung` : ''}
-                              </>
-                            ) : (
-                              <>
-                                {item.pointsCount.toLocaleString('id-ID')} Titik
-                                {!isTree && item.spansCount > 0 ? ` • ${item.spansCount.toLocaleString('id-ID')} Bentangan` : ''}
-                              </>
-                            )}
+                            {item.pointsCount.toLocaleString('id-ID')} Titik
+                            {!isTree && item.spansCount > 0 ? ` • ${item.spansCount.toLocaleString('id-ID')} Bentangan` : ''}
                           </span>
                           {item.photosCount && item.photosCount > 0 ? (
                             <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-bold">
@@ -1823,11 +1401,9 @@ export const KmzUploader: React.FC<KmzUploaderProps> = ({
                           ? `Hapus master data "${item.fileName}"? Data titik tiang & kabel aktif di dashboard juga akan dihapus.`
                           : isTree
                             ? `Hapus file "${item.fileName}" beserta ${item.pointsCount.toLocaleString('id-ID')} titik pohonnya dari peta & form dashboard?`
-                            : isCable
-                              ? `Hapus file "${item.fileName}" beserta ${item.spansCount.toLocaleString('id-ID')} bentangan kabel hasil impornya dari dashboard?`
-                              : isGabungTiangItem
-                                ? `Hapus file "${item.fileName}" beserta seluruh titik tiang & kabel hasil gabungannya dari dashboard?`
-                                : 'Hapus file ini beserta data terkaitnya?'}
+                            : isGabungTiangItem
+                              ? `Hapus file "${item.fileName}" beserta seluruh titik tiang & kabel hasil gabungannya dari dashboard?`
+                              : 'Hapus file ini beserta data terkaitnya?'}
                       </span>
                       <div className="flex items-center gap-1.5 ml-auto">
                         <button

@@ -461,21 +461,14 @@ export async function saveSpansBatchToCloud(spans: CableSpan[]) {
           .trim()
           .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
           .slice(0, 128);
-        const { autoCriticalByTree: _ignored, ...cleanSpan } = span;
         const dataToSave = sanitizeForFirestore({
-          ...cleanSpan,
+          ...span,
           id: cleanId,
-          fromPoleId: String(cleanSpan.fromPoleId || '').slice(0, 128),
-          toPoleId: String(cleanSpan.toPoleId || '').slice(0, 128),
-          feeder: cleanSpan.feeder ? String(cleanSpan.feeder).slice(0, 128) : undefined,
-          conductorType: cleanSpan.conductorType ? String(cleanSpan.conductorType).slice(0, 128) : undefined,
-          cableCondition: cleanSpan.cableCondition ? String(cleanSpan.cableCondition).slice(0, 128) : undefined,
-          violationType: cleanSpan.violationType ? String(cleanSpan.violationType).slice(0, 128) : undefined,
-          notes: cleanSpan.notes ? String(cleanSpan.notes).slice(0, 2000) : undefined,
-          photoUrl: cleanSpan.photoUrl ? String(cleanSpan.photoUrl).slice(0, 500000) : undefined,
-          lengthMeters: Number(cleanSpan.lengthMeters || 0),
-          clearanceMeters: Number(cleanSpan.clearanceMeters || 0),
-          updatedAt: String(cleanSpan.updatedAt || nowIso).slice(0, 64)
+          fromPoleId: String(span.fromPoleId || '').slice(0, 128),
+          toPoleId: String(span.toPoleId || '').slice(0, 128),
+          lengthMeters: Number(span.lengthMeters || 0),
+          clearanceMeters: Number(span.clearanceMeters || 0),
+          updatedAt: nowIso
         });
         batch.set(doc(db, 'spans', cleanId), dataToSave, { merge: true });
       }
@@ -829,20 +822,13 @@ export async function saveKmzUploadHistoryToCloud(record: KmzUploadHistoryRecord
       id: cleanId,
       fileName: String(record.fileName || 'Uploaded.kmz').slice(0, 256),
       fileSizeBytes: typeof record.fileSizeBytes === 'number' ? Math.max(0, record.fileSizeBytes) : undefined,
-      targetType:
-        record.targetType === 'pohon'
-          ? 'pohon'
-          : record.targetType === 'kabel'
-            ? 'kabel'
-            : 'tiang',
+      targetType: record.targetType === 'pohon' ? 'pohon' : 'tiang',
       importMode:
         record.importMode === 'master'
           ? 'master'
           : record.importMode === 'pohon'
             ? 'pohon'
-            : record.importMode === 'kabel'
-              ? 'kabel'
-              : 'gabung',
+            : 'gabung',
       pointsCount: Math.max(0, Number(record.pointsCount || 0)),
       spansCount: Math.max(0, Number(record.spansCount || 0)),
       photosCount: typeof record.photosCount === 'number' ? Math.max(0, record.photosCount) : undefined,

@@ -94,14 +94,14 @@ export interface MaintenanceWorkOrder {
   createdAt: string;
 }
 
-export type KmzUploadTargetType = 'tiang' | 'pohon' | 'kabel';
+export type KmzUploadTargetType = 'tiang' | 'pohon';
 
 export interface KmzUploadHistoryRecord {
   id: string;
   fileName: string;
   fileSizeBytes?: number;
   targetType: KmzUploadTargetType;
-  importMode: 'gabung' | 'master' | 'pohon' | 'kabel';
+  importMode: 'gabung' | 'master' | 'pohon';
   pointsCount: number;
   spansCount: number;
   photosCount?: number;
@@ -112,22 +112,11 @@ export interface KmzUploadHistoryRecord {
   notes?: string;
 }
 
-export interface KmzCableRoute {
-  id: string;
-  name: string;
-  feeder?: string;
-  folderName?: string;
-  conductorType?: string;
-  coordinates: Array<{ lat: number; lng: number }>;
-  description?: string;
-}
-
 export interface KmzParseResult {
   fileName: string;
   poles: PoleData[];
   spans: CableSpan[];
   trees?: RowTreeInspection[];
-  cableRoutes?: KmzCableRoute[];
   photosCount?: number;
   rawKmlText?: string;
 }
