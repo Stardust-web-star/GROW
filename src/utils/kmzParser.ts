@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import {
   PoleData,
   CableSpan,
+  KmzCableRoute,
   KmzParseResult,
   ClearanceStatus,
   PhysicalCondition,
@@ -335,9 +336,11 @@ function buildParsedObjectsFromKml(kmlText: string, fileName: string): ParsedInt
   const poles: PoleData[] = [];
   const spans: CableSpan[] = [];
   const trees: RowTreeInspection[] = [];
+  const cableRoutes: KmzCableRoute[] = [];
   const pointImageRefs: string[][] = [];
   const batchTimestamp = Date.now();
   const nowIso = new Date(batchTimestamp).toISOString();
+  let routeCounter = 1;
 
   let poleCounter = 1;
 
@@ -471,11 +474,45 @@ function buildParsedObjectsFromKml(kmlText: string, fileName: string): ParsedInt
       }
     }
 
-    // Handle LineString (Cable Span)
-    if (lineStringEl && lineStringEl.textContent) {
-      const lineCoords = lineStringEl.textContent.trim().split(/\s+/);
+    // Handle LineString / MultiGeometry LineString (Cable Routes)
+    const lineStringEls = Array.from(pm.querySelectorAll('LineString coordinates'));
+    for (const lsEl of lineStringEls) {
+      if (!lsEl.textContent) continue;
+      const lineCoords = lsEl.textContent
+        .trim()
+        .split(/\s+/)
+        .map((token) => {
+          const parts = token.split(',');
+          if (parts.length < 2) return null;
+          const lng = parseFloat(parts[0]);
+          const lat = parseFloat(parts[1]);
+          if (isNaN(lat) || isNaN(lng)) return null;
+          return { lat, lng };
+        })
+        .filter((pt): pt is { lat: number; lng: number } => pt !== null);
+
       if (lineCoords.length >= 2) {
-        // LineString extracted
+        const detectedRouteFeeder = detectFeederFromText(`${rawName} ${folderName}`, plainDesc);
+        const upperRouteMeta = `${rawName} ${folderName} ${plainDesc}`.toUpperCase();
+        const detectedConductor = upperRouteMeta.includes('MVTIC')
+          ? 'MVTIC 3x150 mm²'
+          : upperRouteMeta.includes('XLPE')
+            ? 'Kabel XLPE 3x150 mm²'
+            : upperRouteMeta.includes('AAAC')
+              ? 'Kabel AAAC 150 mm²'
+              : upperRouteMeta.includes('TIC') || upperRouteMeta.includes('TR')
+                ? 'TIC 3x70+1x50'
+                : 'AACS 150 mm²';
+
+        cableRoutes.push({
+          id: `ROUTE-KMZ-${batchTimestamp}-${String(routeCounter++).padStart(3, '0')}`,
+          name: nameEl?.textContent?.trim() || folderName || `Jalur Kabel ${routeCounter - 1}`,
+          feeder: detectedRouteFeeder,
+          folderName: folderName || undefined,
+          conductorType: detectedConductor,
+          coordinates: lineCoords,
+          description: plainDesc || undefined
+        });
       }
     }
   });
@@ -490,6 +527,7 @@ function buildParsedObjectsFromKml(kmlText: string, fileName: string): ParsedInt
       poles,
       spans,
       trees,
+      cableRoutes,
       photosCount: 0,
       rawKmlText: kmlText
     },
@@ -967,4 +1005,285 @@ export function generateNearestNeighborCableSpans(
 ): CableSpan[] {
   return realignCableSpansByFeeder(poles, existingSpans, { idPrefix: 'SPAN-AUTO' });
 }
+
+export interface RouteSnapSummary {
+  routeId: string;
+  routeName: string;
+  feeder: string;
+  totalRouteMeters: number;
+  matchedPolesCount: number;
+  generatedSpansCount: number;
+}
+
+export interface SnapCableRoutesOptions {
+  feederOverride?: string;
+  conductorOverride?: string;
+  snapToleranceMeters?: number;
+  existingSpans?: CableSpan[];
+}
+
+export interface SnapCableRoutesResult {
+  spans: CableSpan[];
+  connectedPoleIds: string[];
+  affectedFeeders: string[];
+  routeSummaries: RouteSnapSummary[];
+  unmatchedRoutesCount: number;
+}
+
+function projectPointOntoPolyline(
+  lat: number,
+  lng: number,
+  coords: Array<{ lat: number; lng: number }>,
+  cumDist: number[]
+): { distMeters: number; progressMeters: number } {
+  const mPerDegLat = 111320;
+  const cosLat = Math.max(0.1, Math.cos((lat * Math.PI) / 180));
+  const mPerDegLng = 111320 * cosLat;
+
+  let bestDistMeters = Infinity;
+  let bestProgressMeters = 0;
+
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = coords[i];
+    const b = coords[i + 1];
+    const ax = 0;
+    const ay = 0;
+    const bx = (b.lng - a.lng) * mPerDegLng;
+    const by = (b.lat - a.lat) * mPerDegLat;
+    const px = (lng - a.lng) * mPerDegLng;
+    const py = (lat - a.lat) * mPerDegLat;
+
+    const abx = bx - ax;
+    const aby = by - ay;
+    const abLenSq = abx * abx + aby * aby;
+    const t = abLenSq > 0 ? Math.max(0, Math.min(1, (px * abx + py * aby) / abLenSq)) : 0;
+
+    const projX = ax + t * abx;
+    const projY = ay + t * aby;
+    const dx = px - projX;
+    const dy = py - projY;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    if (dist < bestDistMeters) {
+      bestDistMeters = dist;
+      const segLen = (cumDist[i + 1] ?? cumDist[i]) - cumDist[i];
+      bestProgressMeters = cumDist[i] + t * segLen;
+    }
+  }
+
+  return { distMeters: bestDistMeters, progressMeters: bestProgressMeters };
+}
+
+/**
+ * Matches KML/KMZ LineString cable routes onto existing poles by proximity and route order,
+ * preserving existing span inspection metadata and enforcing clean feeder alignment.
+ */
+export function snapCableRoutesToPoles(
+  routes: KmzCableRoute[],
+  poles: PoleData[],
+  options: SnapCableRoutesOptions = {}
+): SnapCableRoutesResult {
+  const toleranceMeters = Math.max(5, options.snapToleranceMeters ?? 55);
+  const feederOverride = options.feederOverride && options.feederOverride !== 'AUTO' ? options.feederOverride : undefined;
+  const conductorOverride =
+    options.conductorOverride && options.conductorOverride !== 'AUTO' ? options.conductorOverride : undefined;
+  const existingSpans = options.existingSpans || [];
+
+  if (!routes.length || poles.length < 2) {
+    return {
+      spans: [],
+      connectedPoleIds: [],
+      affectedFeeders: [],
+      routeSummaries: routes.map((r) => ({
+        routeId: r.id,
+        routeName: r.name,
+        feeder: feederOverride || r.feeder || 'FEEDER PASSO',
+        totalRouteMeters: 0,
+        matchedPolesCount: 0,
+        generatedSpansCount: 0
+      })),
+      unmatchedRoutesCount: routes.length
+    };
+  }
+
+  const aliasToPoleId = new Map<string, string>();
+  poles.forEach((p) => {
+    if (p.id) aliasToPoleId.set(p.id.trim().toLowerCase(), p.id);
+    if (p.code) aliasToPoleId.set(p.code.trim().toLowerCase(), p.id);
+  });
+
+  const existingSpanByPair = new Map<string, CableSpan>();
+  const usedIds = new Set<string>();
+  for (const s of existingSpans) {
+    if (s.id) usedIds.add(s.id);
+    const fromId = aliasToPoleId.get((s.fromPoleId || '').trim().toLowerCase());
+    const toId = aliasToPoleId.get((s.toPoleId || '').trim().toLowerCase());
+    if (!fromId || !toId || fromId === toId) continue;
+    const key = getPolePairCanonicalKey(fromId, toId);
+    if (!existingSpanByPair.has(key)) {
+      existingSpanByPair.set(key, s);
+    }
+  }
+
+  let autoCounter = 1;
+  const nextSpanId = (): string => {
+    let candidate = `SPAN-KMZ-${Date.now().toString(36).toUpperCase()}-${autoCounter++}`;
+    while (usedIds.has(candidate)) {
+      candidate = `SPAN-KMZ-${Date.now().toString(36).toUpperCase()}-${autoCounter++}`;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
+
+  const emittedPairs = new Set<string>();
+  const spans: CableSpan[] = [];
+  const connectedPoleSet = new Set<string>();
+  const affectedFeederSet = new Set<string>();
+  const routeSummaries: RouteSnapSummary[] = [];
+  let unmatchedRoutesCount = 0;
+
+  for (const route of routes) {
+    const coords = route.coordinates || [];
+    if (coords.length < 2) {
+      unmatchedRoutesCount++;
+      routeSummaries.push({
+        routeId: route.id,
+        routeName: route.name,
+        feeder: feederOverride || route.feeder || 'FEEDER PASSO',
+        totalRouteMeters: 0,
+        matchedPolesCount: 0,
+        generatedSpansCount: 0
+      });
+      continue;
+    }
+
+    const cumDist: number[] = [0];
+    for (let i = 0; i < coords.length - 1; i++) {
+      const seg = calculateHaversineDistanceMeters(
+        coords[i].lat,
+        coords[i].lng,
+        coords[i + 1].lat,
+        coords[i + 1].lng
+      );
+      cumDist.push(cumDist[i] + seg);
+    }
+    const totalRouteMeters = cumDist[cumDist.length - 1] || 0;
+
+    const targetFeeder =
+      feederOverride ||
+      route.feeder ||
+      detectFeederFromText(`${route.name} ${route.folderName || ''}`, route.description || '');
+    const targetFeederKey = normalizeFeederKey(targetFeeder);
+
+    const sameFeederPoles = poles.filter((p) => normalizeFeederKey(p.feeder) === targetFeederKey);
+    const candidatePool = feederOverride
+      ? sameFeederPoles
+      : sameFeederPoles.length >= 2
+        ? sameFeederPoles
+        : poles;
+
+    const matched: Array<{ pole: PoleData; distMeters: number; progressMeters: number }> = [];
+    for (const pole of candidatePool) {
+      const proj = projectPointOntoPolyline(pole.lat, pole.lng, coords, cumDist);
+      if (proj.distMeters <= toleranceMeters) {
+        matched.push({ pole, distMeters: proj.distMeters, progressMeters: proj.progressMeters });
+      }
+    }
+
+    matched.sort((a, b) => a.progressMeters - b.progressMeters || a.distMeters - b.distMeters);
+
+    const orderedPoles: PoleData[] = [];
+    for (const item of matched) {
+      if (orderedPoles.length === 0 || orderedPoles[orderedPoles.length - 1].id !== item.pole.id) {
+        orderedPoles.push(item.pole);
+      }
+    }
+
+    let generatedSpansCount = 0;
+    const effectiveFeeder =
+      feederOverride ||
+      orderedPoles[0]?.feeder ||
+      targetFeeder;
+
+    for (let i = 0; i < orderedPoles.length - 1; i++) {
+      const p1 = orderedPoles[i];
+      const p2 = orderedPoles[i + 1];
+      if (!p1 || !p2 || p1.id === p2.id) continue;
+
+      const distMeters = calculateHaversineDistanceMeters(p1.lat, p1.lng, p2.lat, p2.lng);
+      if (distMeters > Math.max(480, toleranceMeters * 8)) continue;
+
+      const pairKey = getPolePairCanonicalKey(p1.id, p2.id);
+      if (emittedPairs.has(pairKey)) continue;
+      emittedPairs.add(pairKey);
+
+      const lengthMeters = Math.max(1, Math.round(distMeters));
+      const existing = existingSpanByPair.get(pairKey);
+      const spanFeeder = feederOverride || p1.feeder || effectiveFeeder;
+
+      if (existing) {
+        spans.push({
+          ...existing,
+          fromPoleId: p1.id,
+          toPoleId: p2.id,
+          feeder: spanFeeder,
+          conductorType: conductorOverride || existing.conductorType,
+          lengthMeters
+        });
+      } else {
+        const minClearance = Math.min(
+          p1.clearanceDistanceMeters ?? 5.0,
+          p2.clearanceDistanceMeters ?? 5.0
+        );
+        const defaultConductor =
+          conductorOverride ||
+          route.conductorType ||
+          (p1.type === 'TR' && p2.type === 'TR' ? 'TIC 3x70+1x50' : 'AACS 150 mm²');
+
+        spans.push({
+          id: nextSpanId(),
+          fromPoleId: p1.id,
+          toPoleId: p2.id,
+          feeder: spanFeeder,
+          conductorType: defaultConductor,
+          lengthMeters,
+          clearanceMeters: minClearance,
+          treeDistanceMeters: minClearance,
+          buildingDistanceMeters: 5.0,
+          cableCondition: 'Baik',
+          hasViolation: minClearance < 3.0,
+          violationType: minClearance < 3.0 ? 'Pohon (<3m)' : undefined,
+          notes: `Disinkronkan dari jalur KMZ: ${route.name}`
+        });
+      }
+
+      connectedPoleSet.add(p1.id);
+      connectedPoleSet.add(p2.id);
+      affectedFeederSet.add(spanFeeder);
+      generatedSpansCount++;
+    }
+
+    if (generatedSpansCount === 0) {
+      unmatchedRoutesCount++;
+    }
+
+    routeSummaries.push({
+      routeId: route.id,
+      routeName: route.name,
+      feeder: effectiveFeeder,
+      totalRouteMeters: Math.round(totalRouteMeters),
+      matchedPolesCount: orderedPoles.length,
+      generatedSpansCount
+    });
+  }
+
+  return {
+    spans,
+    connectedPoleIds: Array.from(connectedPoleSet),
+    affectedFeeders: Array.from(affectedFeederSet),
+    routeSummaries,
+    unmatchedRoutesCount
+  };
+}
+
 
