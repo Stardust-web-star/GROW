@@ -796,10 +796,10 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             {pole.autoCriticalByTree ? (
                               <div className="space-y-0.5 max-w-[200px]">
                                 <div className="font-semibold text-slate-800 dark:text-slate-200 leading-snug">
-                                  🌳 {pole.autoCriticalByTree.treeName}
+                                  {pole.autoCriticalByTree.itemCategory === 'konstruksi' ? '⚡' : '🌳'} {pole.autoCriticalByTree.treeName}
                                 </div>
                                 <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                                  Pohon belum eksekusi (±{pole.autoCriticalByTree.distanceMeters}m)
+                                  {pole.autoCriticalByTree.itemCategory === 'konstruksi' ? 'Konstruksi belum eksekusi' : 'Pohon belum eksekusi'} (±{pole.autoCriticalByTree.distanceMeters}m)
                                 </div>
                               </div>
                             ) : (
@@ -820,7 +820,7 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             </span>
                             {pole.autoCriticalByTree && (
                               <div className="mt-1.5 text-[10.5px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                                🌳 Kritis otomatis (±{pole.autoCriticalByTree.distanceMeters}m)
+                                {pole.autoCriticalByTree.itemCategory === 'konstruksi' ? '⚡' : '🌳'} Kritis otomatis (±{pole.autoCriticalByTree.distanceMeters}m)
                               </div>
                             )}
                           </td>
@@ -1085,7 +1085,7 @@ export const CableClearanceManager: React.FC<CableClearanceManagerProps> = ({
                             </span>
                             {span.autoCriticalByTree && (
                               <div className="mt-1.5 text-[10.5px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                                🌳 {span.autoCriticalByTree.treeName} (±{span.autoCriticalByTree.distanceMeters}m)
+                                {span.autoCriticalByTree.itemCategory === 'konstruksi' ? '⚡' : '🌳'} {span.autoCriticalByTree.treeName} (±{span.autoCriticalByTree.distanceMeters}m)
                               </div>
                             )}
                           </td>

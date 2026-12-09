@@ -372,7 +372,7 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
         `• Status Jarak Bebas: *${currentPole.clearanceStatus.toUpperCase()}*\n` +
         `• Kondisi Fisik Tiang: *${currentPole.physicalCondition}*\n` +
         `• Objek Dekat Kabel: ${currentPole.clearanceObject || 'Pohon Kelapa / Dahan Rimbun'}\n` +
-        (currentPole.autoCriticalByTree ? `• Pemicu Kritis Otomatis: Dekat pohon *${currentPole.autoCriticalByTree.treeName}* (±${currentPole.autoCriticalByTree.distanceMeters}m, Belum Eksekusi)\n` : '') +
+        (currentPole.autoCriticalByTree ? `• Pemicu Kritis Otomatis: Dekat ${currentPole.autoCriticalByTree.itemCategory === 'konstruksi' ? 'konstruksi' : 'pohon'} *${currentPole.autoCriticalByTree.treeName}* (±${currentPole.autoCriticalByTree.distanceMeters}m, Belum Eksekusi)\n` : '') +
         `• Koordinat GPS: ${currentPole.lat}, ${currentPole.lng}\n` +
         `• 🗺️ *Link Google Maps:*\n${gmapsLink}\n` +
         `────────────────────────\n` +
@@ -432,7 +432,7 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
         `• Jarak Bebas ROW Terkini: *${currentSpan.clearanceMeters} Meter*\n` +
         `• Jarak ke Pohon: ${treeDist}m | Jarak ke Bangunan: ${bldgDist}m\n` +
         `• Status Pelanggaran: *${currentSpan.hasViolation ? (currentSpan.violationType || 'Pelanggaran ROW') : 'Aman / Terkendali'}*\n` +
-        (currentSpan.autoCriticalByTree ? `• Pemicu Kritis Otomatis: Dekat pohon *${currentSpan.autoCriticalByTree.treeName}* (±${currentSpan.autoCriticalByTree.distanceMeters}m, Belum Eksekusi)\n` : '') +
+        (currentSpan.autoCriticalByTree ? `• Pemicu Kritis Otomatis: Dekat ${currentSpan.autoCriticalByTree.itemCategory === 'konstruksi' ? 'konstruksi' : 'pohon'} *${currentSpan.autoCriticalByTree.treeName}* (±${currentSpan.autoCriticalByTree.distanceMeters}m, Belum Eksekusi)\n` : '') +
         (currentSpan.notes ? `• Catatan Teknis: ${currentSpan.notes}\n` : '') +
         `• Koordinat Tengah Span: ${coordText}\n` +
         `• 🗺️ *Link Google Maps:*\n${gmapsLink}\n` +

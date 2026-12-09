@@ -29,7 +29,10 @@ export const EditCableModal: React.FC<EditCableModalProps> = ({
   const [lengthMeters, setLengthMeters] = useState(span.lengthMeters || 40);
   const [cableCondition, setCableCondition] = useState(
     span.autoCriticalByTree?.originalCableCondition ||
-      (span.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)' ? 'Baik' : span.cableCondition) ||
+      (span.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)' ||
+      span.cableCondition === 'Kritis (Dekat Konstruksi Belum Eksekusi)'
+        ? 'Baik'
+        : span.cableCondition) ||
       'Baik'
   );
   const [treeDistance, setTreeDistance] = useState(
@@ -156,9 +159,16 @@ export const EditCableModal: React.FC<EditCableModalProps> = ({
           <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200 text-[11px] flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
             <div>
-              <div className="font-bold">Status Kritis Otomatis (Pohon Belum Eksekusi)</div>
+              <div className="font-bold">
+                {span.autoCriticalByTree.itemCategory === 'konstruksi'
+                  ? 'Status Kritis Otomatis (Konstruksi Belum Eksekusi)'
+                  : 'Status Kritis Otomatis (Pohon Belum Eksekusi)'}
+              </div>
               <div className="opacity-90 mt-0.5">
-                Bentangan kabel ini berjarak ±<b>{span.autoCriticalByTree.distanceMeters}m</b> dari titik pohon <b>{span.autoCriticalByTree.treeName}</b> yang berstatus Belum Eksekusi. Status akan otomatis normal setelah pohon dieksekusi di Form Peta Pohon.
+                Bentangan kabel ini berjarak ±<b>{span.autoCriticalByTree.distanceMeters}m</b> dari{' '}
+                {span.autoCriticalByTree.itemCategory === 'konstruksi' ? 'titik konstruksi' : 'titik pohon'}{' '}
+                <b>{span.autoCriticalByTree.treeName}</b> yang berstatus Belum Eksekusi. Status akan otomatis normal setelah{' '}
+                {span.autoCriticalByTree.itemCategory === 'konstruksi' ? 'konstruksi' : 'pohon'} dieksekusi di Form Peta Pohon.
               </div>
             </div>
           </div>

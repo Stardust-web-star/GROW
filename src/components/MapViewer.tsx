@@ -1258,7 +1258,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
               `<span style="color:#78350f; font-weight:700; white-space:nowrap; flex-shrink:0; max-width:210px; overflow:hidden; text-overflow:ellipsis;">Fisik: ${span.cableCondition || 'Baik'}</span>` +
             `</div>` +
             (span.autoCriticalByTree
-              ? `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:3px 8px; border-radius:6px;">🚨 Kritis Otomatis: Dekat pohon "${span.autoCriticalByTree.treeName}" (±${span.autoCriticalByTree.distanceMeters}m · Belum Eksekusi)</div>`
+              ? `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:3px 8px; border-radius:6px;">🚨 Kritis Otomatis: Dekat ${span.autoCriticalByTree.itemCategory === 'konstruksi' ? 'konstruksi' : 'pohon'} "${span.autoCriticalByTree.treeName}" (±${span.autoCriticalByTree.distanceMeters}m · Belum Eksekusi)</div>`
               : '') +
           `</div>`,
           { sticky: true, direction: 'top', opacity: 1.0, className: 'custom-map-tooltip' }
@@ -1298,7 +1298,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
               <div style="font-size:10.5px; font-weight:900; margin-top:1px;">
                 ${isCableCritical ? '🔴 Bahaya Kritis (<1.5m)' : isCableViolation ? '🟡 Pelanggaran ROW (<3.0m)' : '✅ Sesuai Standar ROW (≥3.0m)'}
               </div>
-              ${span.autoCriticalByTree ? `<div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#b91c1c;">🌳 Dekat pohon belum eksekusi: <b>${span.autoCriticalByTree.treeName}</b> (±${span.autoCriticalByTree.distanceMeters}m)</div>` : ''}
+              ${span.autoCriticalByTree ? `<div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#b91c1c;">${span.autoCriticalByTree.itemCategory === 'konstruksi' ? '⚡ Dekat konstruksi belum eksekusi' : '🌳 Dekat pohon belum eksekusi'}: <b>${span.autoCriticalByTree.treeName}</b> (±${span.autoCriticalByTree.distanceMeters}m)</div>` : ''}
             </div>
 
             <!-- Foto Kondisi Kabel Section -->
@@ -1636,7 +1636,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             `<span style="color:#64748b; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px; text-align:right;" title="${pole.clearanceObject}">Objek: <b style="color:#1e293b;">${pole.clearanceObject}</b></span>` +
           `</div>` +
           (pole.autoCriticalByTree
-            ? `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:3px 8px; border-radius:6px;">🚨 Kritis Otomatis: Dekat pohon "${pole.autoCriticalByTree.treeName}" (±${pole.autoCriticalByTree.distanceMeters}m · Belum Eksekusi)</div>`
+            ? `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:3px 8px; border-radius:6px;">🚨 Kritis Otomatis: Dekat ${pole.autoCriticalByTree.itemCategory === 'konstruksi' ? 'konstruksi' : 'pohon'} "${pole.autoCriticalByTree.treeName}" (±${pole.autoCriticalByTree.distanceMeters}m · Belum Eksekusi)</div>`
             : '') +
         `</div>`,
         { sticky: true, direction: 'top', opacity: 1.0, className: 'custom-map-tooltip' }
@@ -1719,7 +1719,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
               <span>${pole.clearanceStatus}</span>
               <span style="font-size:9.5px; font-weight:600; opacity:0.85; flex-shrink:0;">Insp: ${pole.lastInspectionDate}</span>
             </div>
-            ${pole.autoCriticalByTree ? `<div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#b91c1c;">🌳 Dekat pohon belum eksekusi: <b>${pole.autoCriticalByTree.treeName}</b> (±${pole.autoCriticalByTree.distanceMeters}m)</div>` : ''}
+            ${pole.autoCriticalByTree ? `<div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#b91c1c;">${pole.autoCriticalByTree.itemCategory === 'konstruksi' ? '⚡ Dekat konstruksi belum eksekusi' : '🌳 Dekat pohon belum eksekusi'}: <b>${pole.autoCriticalByTree.treeName}</b> (±${pole.autoCriticalByTree.distanceMeters}m)</div>` : ''}
           </div>
 
           ${connectedCablesHtml}

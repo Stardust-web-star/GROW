@@ -214,7 +214,10 @@ export default function App() {
 
   const isPetugasRow = currentUser?.role === 'Petugas ROW';
   const normalizedUserId = (currentUser?.userId || '').trim().toLowerCase();
-  const canAccessRowTreeMenu = normalizedUserId === 'petugasrow' || normalizedUserId === '9925045zy';
+  const canAccessRowTreeMenu =
+    normalizedUserId === 'petugasrow' ||
+    normalizedUserId === '9925045zy' ||
+    normalizedUserId === '8808008g';
 
   useEffect(() => {
     if (activeTab === 'rowTrees' && !canAccessRowTreeMenu) {
@@ -2471,30 +2474,31 @@ export default function App() {
 
   const handleUpdateSpan = async (updatedSpan: CableSpan) => {
     const { autoCriticalByTree, ...cleanInput } = updatedSpan;
+    const isAutoCriticalSpanCond =
+      cleanInput.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)' ||
+      cleanInput.cableCondition === 'Kritis (Dekat Konstruksi Belum Eksekusi)';
+    const isAutoCriticalSpanViolation =
+      cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon') ||
+      cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Konstruksi');
     const sanitizedSpan: CableSpan = {
       ...(autoCriticalByTree
         ? {
             ...cleanInput,
-            cableCondition:
-              cleanInput.cableCondition === 'Kritis (Dekat Pohon Belum Eksekusi)'
-                ? autoCriticalByTree.originalCableCondition || 'Baik'
-                : cleanInput.cableCondition,
-            treeDistanceMeters:
-              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-                ? autoCriticalByTree.originalTreeDistanceMeters
-                : cleanInput.treeDistanceMeters,
-            clearanceMeters:
-              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-                ? autoCriticalByTree.originalClearanceMeters ?? cleanInput.clearanceMeters
-                : cleanInput.clearanceMeters,
-            hasViolation:
-              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-                ? Boolean(autoCriticalByTree.originalHasViolation)
-                : cleanInput.hasViolation,
-            violationType:
-              cleanInput.violationType?.startsWith('Bahaya Kritis (Dekat Pohon')
-                ? autoCriticalByTree.originalViolationType
-                : cleanInput.violationType
+            cableCondition: isAutoCriticalSpanCond
+              ? autoCriticalByTree.originalCableCondition || 'Baik'
+              : cleanInput.cableCondition,
+            treeDistanceMeters: isAutoCriticalSpanViolation
+              ? autoCriticalByTree.originalTreeDistanceMeters
+              : cleanInput.treeDistanceMeters,
+            clearanceMeters: isAutoCriticalSpanViolation
+              ? autoCriticalByTree.originalClearanceMeters ?? cleanInput.clearanceMeters
+              : cleanInput.clearanceMeters,
+            hasViolation: isAutoCriticalSpanViolation
+              ? Boolean(autoCriticalByTree.originalHasViolation)
+              : cleanInput.hasViolation,
+            violationType: isAutoCriticalSpanViolation
+              ? autoCriticalByTree.originalViolationType
+              : cleanInput.violationType
           }
         : cleanInput),
       updatedAt: new Date().toISOString()
@@ -2790,8 +2794,11 @@ export default function App() {
 
   const handleUpdatePole = async (updatedPole: PoleData) => {
     const { autoCriticalByTree, ...cleanInput } = updatedPole;
+    const isAutoCriticalPoleStatus =
+      cleanInput.clearanceStatus === 'Bahaya Kritis (Dekat Pohon Belum Eksekusi)' ||
+      cleanInput.clearanceStatus === 'Bahaya Kritis (Dekat Konstruksi Belum Eksekusi)';
     const sanitizedPole: PoleData =
-      autoCriticalByTree && cleanInput.clearanceStatus === 'Bahaya Kritis (Dekat Pohon Belum Eksekusi)'
+      autoCriticalByTree && isAutoCriticalPoleStatus
         ? {
             ...cleanInput,
             clearanceDistanceMeters:
@@ -3121,7 +3128,7 @@ export default function App() {
           />
         </div>
 
-        {/* Form Peta Pohon Tab - Strictly accessible ONLY for User ID petugasrow & 9925045ZY */}
+        {/* Form Peta Pohon Tab - Strictly accessible ONLY for User ID petugasrow, 9925045ZY & 8808008G */}
         {canAccessRowTreeMenu && visitedTabs['rowTrees'] && (
           <div
             ref={(el) => { tabPanelRefs.current['rowTrees'] = el; }}

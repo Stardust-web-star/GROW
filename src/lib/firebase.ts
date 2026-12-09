@@ -318,15 +318,16 @@ export async function savePoleToCloud(pole: PoleData) {
         ? pole.photoUrl
         : cleanPhotos[0];
 
+    const { autoCriticalByTree: _ignored, ...cleanPole } = pole;
     const dataToSave = sanitizeForFirestore({
-      ...pole,
+      ...cleanPole,
       id: cleanId,
-      code: String(pole.code || cleanId).slice(0, 128),
-      feeder: String(pole.feeder || 'FEEDER PASSO').slice(0, 128),
-      lat: Number(pole.lat),
-      lng: Number(pole.lng),
-      locationName: pole.locationName ? String(pole.locationName).slice(0, 256) : undefined,
-      notes: pole.notes ? String(pole.notes).slice(0, 2000) : undefined,
+      code: String(cleanPole.code || cleanId).slice(0, 128),
+      feeder: String(cleanPole.feeder || 'FEEDER PASSO').slice(0, 128),
+      lat: Number(cleanPole.lat),
+      lng: Number(cleanPole.lng),
+      locationName: cleanPole.locationName ? String(cleanPole.locationName).slice(0, 256) : undefined,
+      notes: cleanPole.notes ? String(cleanPole.notes).slice(0, 2000) : undefined,
       photoUrl: cleanPhotoUrl,
       photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
       updatedAt: new Date().toISOString()
@@ -360,18 +361,19 @@ export async function savePolesBatchToCloud(poles: PoleData[]) {
           ? pole.photoUrl
           : cleanPhotos[0];
 
+      const { autoCriticalByTree: _ignored, ...cleanPole } = pole;
       let dataToSave: Record<string, any> = sanitizeForFirestore({
-        ...pole,
+        ...cleanPole,
         id: cleanId,
-        code: String(pole.code || cleanId).slice(0, 128),
-        feeder: String(pole.feeder || 'FEEDER PASSO').slice(0, 128),
-        lat: Number(pole.lat),
-        lng: Number(pole.lng),
-        locationName: pole.locationName ? String(pole.locationName).slice(0, 256) : undefined,
-        notes: pole.notes ? String(pole.notes).slice(0, 2000) : undefined,
+        code: String(cleanPole.code || cleanId).slice(0, 128),
+        feeder: String(cleanPole.feeder || 'FEEDER PASSO').slice(0, 128),
+        lat: Number(cleanPole.lat),
+        lng: Number(cleanPole.lng),
+        locationName: cleanPole.locationName ? String(cleanPole.locationName).slice(0, 256) : undefined,
+        notes: cleanPole.notes ? String(cleanPole.notes).slice(0, 2000) : undefined,
         photoUrl: cleanPhotoUrl,
         photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
-        updatedAt: pole.updatedAt || nowIso
+        updatedAt: cleanPole.updatedAt || nowIso
       });
 
       let bytes = JSON.stringify(dataToSave).length;

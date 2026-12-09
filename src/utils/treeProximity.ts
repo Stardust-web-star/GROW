@@ -124,7 +124,6 @@ export function applyPendingTreeCriticality(
   affectedSpanCount: number;
 } {
   const pendingTrees = rowTrees.filter((t) => {
-    if (t.itemCategory === 'konstruksi') return false;
     if (t.keteranganEksekusi === 'Sudah Eksekusi') return false;
     const lat = Number(t.lat);
     const lng = Number(t.lng);
@@ -316,7 +315,9 @@ export function applyPendingTreeCriticality(
 
     affectedPoleCount++;
     const roundedDist = Number(match.distanceMeters.toFixed(1));
-    const treeLabel = match.tree.pohon || 'Pohon ROW';
+    const isConstruction = match.tree.itemCategory === 'konstruksi';
+    const itemCategory: 'pohon' | 'konstruksi' = isConstruction ? 'konstruksi' : 'pohon';
+    const itemLabel = match.tree.pohon || (isConstruction ? 'Temuan Konstruksi' : 'Pohon ROW');
     const nextDistance = Math.min(
       Number.isFinite(pole.clearanceDistanceMeters) ? pole.clearanceDistanceMeters : 99,
       0.4
@@ -325,11 +326,16 @@ export function applyPendingTreeCriticality(
     return {
       ...pole,
       clearanceDistanceMeters: nextDistance,
-      clearanceStatus: 'Bahaya Kritis (Dekat Pohon Belum Eksekusi)',
-      clearanceObject: `Pohon Belum Eksekusi: ${treeLabel} (±${roundedDist}m)`,
+      clearanceStatus: isConstruction
+        ? 'Bahaya Kritis (Dekat Konstruksi Belum Eksekusi)'
+        : 'Bahaya Kritis (Dekat Pohon Belum Eksekusi)',
+      clearanceObject: isConstruction
+        ? `Konstruksi Belum Eksekusi: ${itemLabel} (±${roundedDist}m)`
+        : `Pohon Belum Eksekusi: ${itemLabel} (±${roundedDist}m)`,
       autoCriticalByTree: {
         treeId: match.tree.id,
-        treeName: treeLabel,
+        treeName: itemLabel,
+        itemCategory,
         distanceMeters: roundedDist,
         eksekutor: match.tree.eksekutor,
         originalClearanceDistanceMeters: pole.clearanceDistanceMeters,
@@ -346,7 +352,9 @@ export function applyPendingTreeCriticality(
 
     affectedSpanCount++;
     const roundedDist = Number(match.distanceMeters.toFixed(1));
-    const treeLabel = match.tree.pohon || 'Pohon ROW';
+    const isConstruction = match.tree.itemCategory === 'konstruksi';
+    const itemCategory: 'pohon' | 'konstruksi' = isConstruction ? 'konstruksi' : 'pohon';
+    const itemLabel = match.tree.pohon || (isConstruction ? 'Temuan Konstruksi' : 'Pohon ROW');
     const nextTreeDist = Math.min(span.treeDistanceMeters ?? 99, 0.4);
     const nextClearance = Math.min(span.clearanceMeters ?? 99, 0.4);
     const hasCustomDamagedCond =
@@ -358,13 +366,18 @@ export function applyPendingTreeCriticality(
       treeDistanceMeters: nextTreeDist,
       clearanceMeters: nextClearance,
       hasViolation: true,
-      violationType: `Bahaya Kritis (Dekat Pohon ${treeLabel} ±${roundedDist}m)`,
+      violationType: isConstruction
+        ? `Bahaya Kritis (Dekat Konstruksi ${itemLabel} ±${roundedDist}m)`
+        : `Bahaya Kritis (Dekat Pohon ${itemLabel} ±${roundedDist}m)`,
       cableCondition: hasCustomDamagedCond
         ? span.cableCondition
-        : 'Kritis (Dekat Pohon Belum Eksekusi)',
+        : isConstruction
+          ? 'Kritis (Dekat Konstruksi Belum Eksekusi)'
+          : 'Kritis (Dekat Pohon Belum Eksekusi)',
       autoCriticalByTree: {
         treeId: match.tree.id,
-        treeName: treeLabel,
+        treeName: itemLabel,
+        itemCategory,
         distanceMeters: roundedDist,
         eksekutor: match.tree.eksekutor,
         originalTreeDistanceMeters: span.treeDistanceMeters,

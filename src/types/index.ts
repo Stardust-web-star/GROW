@@ -20,6 +20,7 @@ export interface InspectionRecord {
 export interface AutoCriticalByTreeInfo {
   treeId: string;
   treeName: string;
+  itemCategory?: 'pohon' | 'konstruksi';
   distanceMeters: number;
   eksekutor?: string;
   originalClearanceDistanceMeters?: number;
