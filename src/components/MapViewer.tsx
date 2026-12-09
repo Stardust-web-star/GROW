@@ -8,6 +8,7 @@ import { NewCableModal } from './NewCableModal';
 import { GeometricBlueHeaderBg } from './GeometricBlueHeaderBg';
 import { GisPlnLogo } from './GisPlnLogo';
 import { GeoLocationPermissionModal } from './GeoLocationPermissionModal';
+import { PoleConstructionIcon } from './RowTreeInspectionManager';
 
 // Helper to compress and convert photo to Base64 (max 1200px width/height, ~150-250KB)
 const compressImageFile = (file: File, maxDim = 1200, quality = 0.82): Promise<string> => {
@@ -2390,12 +2391,40 @@ export const MapViewer: React.FC<MapViewerProps> = ({
 
     visibleTrees.forEach((tree) => {
       const isDone = tree.keteranganEksekusi === 'Sudah Eksekusi';
-      const primaryBg = isDone ? '#059669' : '#d97706';
-      const gradientBg = isDone
-        ? 'linear-gradient(135deg, #10b981 0%, #047857 100%)'
-        : 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)';
-      const badgeColor = isDone ? '#10b981' : '#ef4444';
+      const isConstruction = tree.itemCategory === 'konstruksi';
+      const primaryBg = isConstruction
+        ? isDone
+          ? '#0284c7'
+          : '#0369a1'
+        : isDone
+          ? '#059669'
+          : '#d97706';
+      const gradientBg = isConstruction
+        ? isDone
+          ? 'linear-gradient(135deg, #0ea5e9 0%, #059669 100%)'
+          : 'linear-gradient(135deg, #0284c7 0%, #4338ca 100%)'
+        : isDone
+          ? 'linear-gradient(135deg, #10b981 0%, #047857 100%)'
+          : 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)';
+      const badgeColor = isDone ? '#10b981' : isConstruction ? '#f59e0b' : '#ef4444';
       const badgeSymbol = isDone ? '✓' : '!';
+      const markerSvg = isConstruction
+        ? `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+             <path d="M12 2.5V21.5"/>
+             <path d="M8.5 21.5H15.5"/>
+             <path d="M3.5 7.5H20.5"/>
+             <path d="M6.5 11.5L12 7.5L17.5 11.5"/>
+             <path d="M5.5 5.2V7.5"/>
+             <path d="M12 4.5V7.5"/>
+             <path d="M18.5 5.2V7.5"/>
+             <circle cx="5.5" cy="4.6" r="1" fill="#ffffff" stroke="none"/>
+             <circle cx="12" cy="3.6" r="1" fill="#ffffff" stroke="none"/>
+             <circle cx="18.5" cy="4.6" r="1" fill="#ffffff" stroke="none"/>
+           </svg>`
+        : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+             <path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z" fill="rgba(255,255,255,0.22)"/>
+             <path d="M12 22v-3"/>
+           </svg>`;
 
       const treeIcon = L.divIcon({
         className: 'custom-row-tree-marker',
@@ -2409,10 +2438,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
               display: flex; align-items: center; justify-content: center;
               position: relative;
             ">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z" fill="rgba(255,255,255,0.22)"/>
-                <path d="M12 22v-3"/>
-              </svg>
+              ${markerSvg}
               <span style="
                 position:absolute; top:-4px; right:-4px;
                 width:14px; height:14px; border-radius:9999px;
@@ -2452,7 +2478,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
       marker.bindTooltip(
         `<div style="box-sizing:border-box; min-width:260px; max-width:380px; font-family:inherit;">` +
           `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1.5px solid #e2e8f0; padding-bottom:4px; margin-bottom:4px;">` +
-            `<span style="font-size:13.5px; font-weight:900; color:#065f46;">🌳 ${tree.pohon}</span>` +
+            `<span style="font-size:13.5px; font-weight:900; color:${isConstruction ? '#0369a1' : '#065f46'};">${isConstruction ? '🏗️' : '🌳'} ${tree.pohon}</span>` +
             `<span style="font-size:10.5px; font-weight:800; padding:2px 7px; border-radius:999px; background:${isDone ? '#dcfce7' : '#fef3c7'}; color:${isDone ? '#166534' : '#92400e'}; border:1px solid ${isDone ? '#86efac' : '#fcd34d'};">${tree.keteranganEksekusi}</span>` +
           `</div>` +
           `<div style="font-size:11.5px; font-weight:700; color:#1e293b; margin-bottom:2px;">⚡ ${tree.penyulang}</div>` +
@@ -2498,10 +2524,18 @@ export const MapViewer: React.FC<MapViewerProps> = ({
              </div>`
           : `<div style="height:76px; border-radius:6px; border:1px dashed #cbd5e1; background:#f8fafc; display:flex; align-items:center; justify-content:center; font-size:9.5px; color:#94a3b8; font-weight:600; text-align:center; padding:4px;">Belum ada foto</div>`;
 
+        const categoryBadgeStyle = isConstruction
+          ? `background:${isDone ? '#e0f2fe' : '#e0e7ff'}; border:1px solid ${isDone ? '#7dd3fc' : '#a5b4fc'}; color:${isDone ? '#0369a1' : '#3730a3'};`
+          : `background:${isDone ? '#dcfce7' : '#fef3c7'}; border:1px solid ${isDone ? '#86efac' : '#fcd34d'}; color:${isDone ? '#166534' : '#92400e'};`;
+
+        const navBtnGradient = isConstruction
+          ? 'background:linear-gradient(135deg, #0284c7 0%, #4338ca 100%); border:1px solid #38bdf8; box-shadow:0 2px 6px rgba(2,132,199,0.35);'
+          : 'background:linear-gradient(135deg, #059669 0%, #0d9488 100%); border:1px solid #34d399; box-shadow:0 2px 6px rgba(5,150,105,0.35);';
+
         popupEl.innerHTML = `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:5px; padding-right:24px;">
-            <span style="display:inline-flex; align-items:center; gap:4px; background:${isDone ? '#dcfce7' : '#fef3c7'}; border:1px solid ${isDone ? '#86efac' : '#fcd34d'}; color:${isDone ? '#166534' : '#92400e'}; font-size:10px; font-weight:900; padding:2px 7px; border-radius:5px; text-transform:uppercase;">
-              🌳 Pohon ROW · ${tree.keteranganEksekusi}
+            <span style="display:inline-flex; align-items:center; gap:4px; ${categoryBadgeStyle} font-size:10px; font-weight:900; padding:2px 7px; border-radius:5px; text-transform:uppercase;">
+              ${isConstruction ? '🏗️ Konstruksi Tiang' : '🌳 Pohon ROW'} · ${tree.keteranganEksekusi}
             </span>
           </div>
           <div style="font-weight:900; font-size:15px; color:#090d16; line-height:1.2; margin-bottom:2px;">
@@ -2541,9 +2575,9 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             ${afterImgHtml}
           </div>
 
-          <button type="button" class="btn-nav-to-tree" style="width:100%; display:flex; align-items:center; justify-content:center; gap:6px; font-size:11.5px; font-weight:900; padding:7px 10px; background:linear-gradient(135deg, #059669 0%, #0d9488 100%); border:1px solid #34d399; border-radius:7px; color:#ffffff; cursor:pointer; box-shadow:0 2px 6px rgba(5,150,105,0.35); margin-bottom:${canAccessRowTreeRef.current ? '5px' : '0'};">
+          <button type="button" class="btn-nav-to-tree" style="width:100%; display:flex; align-items:center; justify-content:center; gap:6px; font-size:11.5px; font-weight:900; padding:7px 10px; ${navBtnGradient} border-radius:7px; color:#ffffff; cursor:pointer; margin-bottom:${canAccessRowTreeRef.current ? '5px' : '0'};">
             <span>🧭</span>
-            <span>Navigasi ke Titik Pohon</span>
+            <span>${isConstruction ? 'Navigasi ke Titik Konstruksi' : 'Navigasi ke Titik Pohon'}</span>
           </button>
 
           ${canAccessRowTreeRef.current ? `
@@ -3145,13 +3179,19 @@ export const MapViewer: React.FC<MapViewerProps> = ({
                 activeNavTarget.type === 'cable'
                   ? 'bg-gradient-to-br from-amber-500 to-orange-600'
                   : activeNavTarget.type === 'tree'
-                    ? 'bg-gradient-to-br from-emerald-600 to-teal-500'
+                    ? activeNavTarget.tree?.itemCategory === 'konstruksi'
+                      ? 'bg-gradient-to-br from-sky-600 to-indigo-600'
+                      : 'bg-gradient-to-br from-emerald-600 to-teal-500'
                     : 'bg-gradient-to-br from-blue-600 to-sky-500'
               }`}>
                 {activeNavTarget.type === 'cable' ? (
                   <Cable className="w-5 h-5 text-white animate-pulse" />
                 ) : activeNavTarget.type === 'tree' ? (
-                  <TreePine className="w-5 h-5 text-white animate-pulse" />
+                  activeNavTarget.tree?.itemCategory === 'konstruksi' ? (
+                    <PoleConstructionIcon className="w-5 h-5 text-white animate-pulse" />
+                  ) : (
+                    <TreePine className="w-5 h-5 text-white animate-pulse" />
+                  )
                 ) : (
                   <Navigation className="w-5 h-5 text-white animate-pulse" />
                 )}
@@ -3162,10 +3202,18 @@ export const MapViewer: React.FC<MapViewerProps> = ({
                     activeNavTarget.type === 'cable'
                       ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
                       : activeNavTarget.type === 'tree'
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                        ? activeNavTarget.tree?.itemCategory === 'konstruksi'
+                          ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                          : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
                         : 'bg-sky-500/20 text-sky-300 border-sky-400/30'
                   }`}>
-                    {activeNavTarget.type === 'cable' ? '⚡ Navigasi Kabel' : activeNavTarget.type === 'tree' ? '🌳 Navigasi Pohon ROW' : '🎯 Navigasi Tiang'}
+                    {activeNavTarget.type === 'cable'
+                      ? '⚡ Navigasi Kabel'
+                      : activeNavTarget.type === 'tree'
+                        ? activeNavTarget.tree?.itemCategory === 'konstruksi'
+                          ? '🏗️ Navigasi Konstruksi'
+                          : '🌳 Navigasi Pohon ROW'
+                        : '🎯 Navigasi Tiang'}
                   </span>
                   <span className="text-xs font-bold text-slate-300 truncate">
                     {activeNavTarget.code} · {activeNavTarget.feeder}

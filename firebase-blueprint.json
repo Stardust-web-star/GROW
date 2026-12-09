@@ -109,7 +109,8 @@
       "description": "ROW tree pruning before/after inspection record with GPS coordinates and evidence photos",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-\\.]+$", "description": "Unique tree inspection ID" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-\\.]+$", "description": "Unique tree or construction inspection ID" },
+        "itemCategory": { "type": "string", "enum": ["pohon", "konstruksi"], "description": "Category distinguishing ROW tree vs pole/network construction entry" },
         "waktu": { "type": "string", "maxLength": 64, "description": "Inspection date and time" },
         "penyulang": { "type": "string", "maxLength": 128, "description": "Feeder line name" },
         "section": { "type": "string", "maxLength": 256, "description": "Line section or pole segment" },
@@ -132,14 +133,14 @@
     },
     "KmzUploadHistory": {
       "title": "KmzUploadHistory",
-      "description": "Audit log of uploaded KMZ/KML files and whether they were imported as pole locations or ROW tree locations",
+      "description": "Audit log of uploaded KMZ/KML files and whether they were imported as pole, ROW tree, or construction locations",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-\\.]+$", "description": "Unique upload history ID" },
         "fileName": { "type": "string", "maxLength": 256, "description": "Uploaded KMZ/KML file name" },
         "fileSizeBytes": { "type": "number", "description": "File size in bytes" },
-        "targetType": { "type": "string", "enum": ["tiang", "pohon", "kabel"], "description": "Target map entity chosen for the uploaded file" },
-        "importMode": { "type": "string", "enum": ["gabung", "master", "pohon", "kabel"], "description": "Import action mode" },
+        "targetType": { "type": "string", "enum": ["tiang", "pohon", "konstruksi", "kabel"], "description": "Target map entity chosen for the uploaded file" },
+        "importMode": { "type": "string", "enum": ["gabung", "master", "pohon", "konstruksi", "kabel"], "description": "Import action mode" },
         "pointsCount": { "type": "number", "description": "Total coordinate points imported" },
         "spansCount": { "type": "number", "description": "Total cable spans generated (for pole imports)" },
         "photosCount": { "type": "number", "description": "Total evidence photos extracted from KMZ/KML" },

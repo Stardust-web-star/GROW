@@ -1776,8 +1776,8 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    // 2. If deleting a Pohon ROW file, immediately remove all imported ROW trees belonging to that file
-    if (targetItem?.targetType === 'pohon') {
+    // 2. If deleting a Pohon ROW or Titik Lokasi Konstruksi file, immediately remove all imported entries belonging to that file
+    if (targetItem?.targetType === 'pohon' || targetItem?.targetType === 'konstruksi') {
       const linkedTreeIdSet = new Set(linked?.treeIds || []);
       const uploadedMs = targetItem.uploadedAt ? Date.parse(targetItem.uploadedAt) : NaN;
       const feederSummary = targetItem.feederSummary || '';
@@ -1807,7 +1807,7 @@ export default function App() {
         }
 
         // Fallback matching for older uploaded KMZ files whose notes might have been truncated/edited
-        const kmzTsMatch = /^TREE-KMZ-(\d+)-/.exec(t.id);
+        const kmzTsMatch = /^(?:TREE|KONST)-KMZ-(\d+)-/.exec(t.id);
         const treeMs = kmzTsMatch ? Number(kmzTsMatch[1]) : Date.parse(t.createdAt || t.waktu || '');
         const hasDifferentExplicitFile = /(?:file:|diimpor dari)\s+[^\n·]+\.(?:kmz|kml)/i.test(
           t.catatan || ''
@@ -2250,14 +2250,24 @@ export default function App() {
 
   const handleImportKmzTrees = async (
     importedTrees: RowTreeInspection[],
-    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
+    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number },
+    targetCategory?: 'pohon' | 'konstruksi'
   ) => {
     try {
       const nowIso = new Date().toISOString();
       const historyId = `UPL-${Date.now()}`;
-      const fileName = fileMeta?.fileName || 'Uploaded_Pohon.kmz';
+      const inferredCategory: 'pohon' | 'konstruksi' =
+        targetCategory ||
+        (importedTrees.length > 0 && importedTrees.every((t) => t.itemCategory === 'konstruksi')
+          ? 'konstruksi'
+          : 'pohon');
+      const isConstructionImport = inferredCategory === 'konstruksi';
+      const fileName =
+        fileMeta?.fileName ||
+        (isConstructionImport ? 'Uploaded_Konstruksi.kmz' : 'Uploaded_Pohon.kmz');
       const preparedTrees = importedTrees.map((t) => ({
         ...t,
+        itemCategory: isConstructionImport ? ('konstruksi' as const) : (t.itemCategory || ('pohon' as const)),
         createdByUserId: currentUser?.userId || t.createdByUserId || '9925045ZY',
         createdAt: t.createdAt || nowIso,
         updatedAt: nowIso
@@ -2301,7 +2311,7 @@ export default function App() {
       }).catch(() => {});
 
       const cloudTreesPromise = saveRowTreesBatchToCloud(preparedTrees).catch((err) => {
-        console.error('Error batch saving KMZ trees to Cloud Firestore:', err);
+        console.error('Error batch saving KMZ trees/constructions to Cloud Firestore:', err);
       });
 
       const detectedPhotosCount =
@@ -2322,8 +2332,8 @@ export default function App() {
         id: historyId,
         fileName,
         fileSizeBytes: fileMeta?.fileSizeBytes,
-        targetType: 'pohon',
-        importMode: 'pohon',
+        targetType: isConstructionImport ? 'konstruksi' : 'pohon',
+        importMode: isConstructionImport ? 'konstruksi' : 'pohon',
         pointsCount: preparedTrees.length,
         spansCount: 0,
         photosCount: detectedPhotosCount,
@@ -2342,124 +2352,7 @@ export default function App() {
 
       handleSelectTab('map');
     } catch (err) {
-      console.error('Error importing KMZ trees:', err);
-    }
-  };
-
-  const handleImportKmzCables = async (
-    importedSpans: CableSpan[],
-    replaceMatchedFeeders: boolean,
-    affectedFeeders: string[],
-    connectedPolesCount: number,
-    fileMeta?: { fileName: string; fileSizeBytes?: number; photosCount?: number }
-  ) => {
-    try {
-      const nowIso = new Date().toISOString();
-      const historyId = `UPL-${Date.now()}`;
-      const fileName = fileMeta?.fileName || 'Uploaded_Jaringan_Kabel.kmz';
-      const stampedSpans = importedSpans.map((s) => ({
-        ...s,
-        updatedAt: nowIso
-      }));
-
-      const affectedFeederKeys = new Set(
-        affectedFeeders.map((f) => f.trim().replace(/\s+/g, ' ').toUpperCase())
-      );
-
-      let nextSpans: CableSpan[];
-      const obsoleteIds: string[] = [];
-
-      if (replaceMatchedFeeders && affectedFeederKeys.size > 0) {
-        const retained = spans.filter((s) => {
-          const fk = (s.feeder || '').trim().replace(/\s+/g, ' ').toUpperCase();
-          if (affectedFeederKeys.has(fk)) {
-            if (s.id) obsoleteIds.push(s.id);
-            return false;
-          }
-          return true;
-        });
-        nextSpans = mergeSpansWithCloud(retained, stampedSpans, new Set());
-      } else {
-        nextSpans = mergeSpansWithCloud(spans, stampedSpans, new Set());
-      }
-
-      const obsoleteSet = new Set(obsoleteIds.map((id) => id.trim().toLowerCase()));
-      for (const s of stampedSpans) {
-        if (s.id) {
-          deletedSpanIdsRef.current.delete(s.id);
-          deletedSpanIdsRef.current.delete(s.id.toLowerCase());
-          localDeletedSpanIdsRef.current.delete(s.id);
-          localDeletedSpanIdsRef.current.delete(s.id.toLowerCase());
-        }
-      }
-
-      baseSpansRef.current = nextSpans;
-      localSpansRef.current = nextSpans;
-      cloudSpansRef.current = nextSpans;
-
-      const storagePromises: Promise<unknown>[] = [
-        persistCache(LOCAL_SPANS_STORAGE_KEY, nextSpans),
-        persistCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current)),
-        idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
-          poles,
-          spans: nextSpans,
-          masterName: masterNameRef.current,
-          masterNotes: masterNotesRef.current,
-          masterCleared: masterClearedRef.current,
-          updatedAt: nowIso
-        } satisfies MasterSnapshotRecord)
-      ];
-
-      recomputeMergedState();
-
-      const serverPromise = fetch('/api/poles/realign-spans', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ spans: nextSpans }),
-        keepalive: true
-      }).catch(() => {});
-
-      const cloudPromise = (async () => {
-        try {
-          const idsToDelete = Array.from(obsoleteSet).filter(Boolean);
-          if (idsToDelete.length > 0) {
-            await deleteSpansBatchFromCloud(idsToDelete);
-          }
-          await saveSpansBatchToCloud(stampedSpans.slice(0, 500));
-        } catch (err) {
-          console.error('Error syncing imported KMZ cable spans to Cloud Firestore:', err);
-        }
-      })();
-
-      const historyPromise = recordKmzUploadHistory({
-        id: historyId,
-        fileName,
-        fileSizeBytes: fileMeta?.fileSizeBytes,
-        targetType: 'kabel',
-        importMode: 'kabel',
-        pointsCount: connectedPolesCount,
-        spansCount: stampedSpans.length,
-        photosCount: fileMeta?.photosCount ?? 0,
-        feederSummary:
-          affectedFeeders.slice(0, 4).join(', ') +
-          (affectedFeeders.length > 4 ? ` (+${affectedFeeders.length - 4} lainnya)` : ''),
-        uploadedByUserId: currentUser?.userId || '9925045ZY',
-        uploadedByName: currentUser?.name || 'Administrator',
-        uploadedAt: nowIso,
-        notes: replaceMatchedFeeders
-          ? 'Sinkronisasi Ulang Jaringan Kabel (.KMZ/.KML)'
-          : 'Gabung Jaringan Kabel (.KMZ/.KML)'
-      });
-
-      await Promise.allSettled([...storagePromises, serverPromise]);
-      await Promise.race([
-        Promise.allSettled([cloudPromise, historyPromise]),
-        new Promise((resolve) => setTimeout(resolve, 2500))
-      ]);
-
-      handleSelectTab('map');
-    } catch (err) {
-      console.error('Error importing KMZ cables:', err);
+      console.error('Error importing KMZ trees/constructions:', err);
     }
   };
 
@@ -3349,9 +3242,6 @@ export default function App() {
             <KmzUploader
               onImportSuccess={handleImportKmzPoles}
               onImportTreesSuccess={handleImportKmzTrees}
-              onImportCablesSuccess={handleImportKmzCables}
-              existingPoles={poles}
-              existingSpans={spans}
               onLoadSampleKmz={() => {
                 fetchPoles();
                 handleSelectTab('map');

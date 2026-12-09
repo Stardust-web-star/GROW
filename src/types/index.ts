@@ -94,14 +94,14 @@ export interface MaintenanceWorkOrder {
   createdAt: string;
 }
 
-export type KmzUploadTargetType = 'tiang' | 'pohon' | 'kabel';
+export type KmzUploadTargetType = 'tiang' | 'pohon' | 'konstruksi' | 'kabel';
 
 export interface KmzUploadHistoryRecord {
   id: string;
   fileName: string;
   fileSizeBytes?: number;
   targetType: KmzUploadTargetType;
-  importMode: 'gabung' | 'master' | 'pohon' | 'kabel';
+  importMode: 'gabung' | 'master' | 'pohon' | 'konstruksi' | 'kabel';
   pointsCount: number;
   spansCount: number;
   photosCount?: number;
@@ -218,6 +218,7 @@ export interface UserAccount {
 
 export interface RowTreeInspection {
   id: string;
+  itemCategory?: 'pohon' | 'konstruksi';
   waktu: string;
   penyulang: string;
   section: string;

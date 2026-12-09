@@ -197,6 +197,7 @@ export async function exportRowRecapToKmzOrKml(
       const afterRefs = resolveForOutput(afterPhotos, 'sesudah');
       const allMediaRefs = [...beforeRefs, ...afterRefs];
 
+      const isConstruction = tree.itemCategory === 'konstruksi';
       const treeDateShort = formatDateKeyShort(extractTreeDateKey(tree));
       const waktuDisplay = formatTimeDisplay(tree.waktu);
       const placemarkName = `${globalIndex}. ${tree.pohon} (${isDone ? 'Sudah Eksekusi' : 'Belum Eksekusi'})`;
@@ -204,7 +205,7 @@ export async function exportRowRecapToKmzOrKml(
       const descriptionHtml = `
         <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#0f172a;max-width:420px;line-height:1.45;">
           <div style="padding:10px 12px;background:#0f172a;color:#ffffff;border-radius:8px 8px 0 0;">
-            <div style="font-size:14px;font-weight:bold;">🌳 ${escapeHtml(tree.pohon)}</div>
+            <div style="font-size:14px;font-weight:bold;">${isConstruction ? '🏗️' : '🌳'} ${escapeHtml(tree.pohon)}</div>
             <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${escapeHtml(tree.penyulang)} · ${escapeHtml(tree.section)}</div>
           </div>
           <div style="padding:10px 12px;border:1px solid #cbd5e1;border-top:none;border-radius:0 0 8px 8px;background:#ffffff;">
@@ -214,7 +215,8 @@ export async function exportRowRecapToKmzOrKml(
               </span>
             </div>
             <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
-              <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;width:110px;">Tanggal &amp; Jam</td><td style="padding:3px 0;">${escapeHtml(waktuDisplay)} (${escapeHtml(treeDateShort)})</td></tr>
+              <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;width:110px;">Kategori</td><td style="padding:3px 0;">${isConstruction ? 'Konstruksi Tiang &amp; Jaringan' : 'Pohon ROW'}</td></tr>
+              <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;">Tanggal &amp; Jam</td><td style="padding:3px 0;">${escapeHtml(waktuDisplay)} (${escapeHtml(treeDateShort)})</td></tr>
               <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;">Penyulang</td><td style="padding:3px 0;">${escapeHtml(tree.penyulang)}</td></tr>
               <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;">Section</td><td style="padding:3px 0;">${escapeHtml(tree.section)}</td></tr>
               <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;">Inspektor</td><td style="padding:3px 0;">${escapeHtml(tree.inspektor)}</td></tr>
@@ -222,14 +224,15 @@ export async function exportRowRecapToKmzOrKml(
               <tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;">Koordinat</td><td style="padding:3px 0;font-family:monospace;">${lat.toFixed(6)}, ${lng.toFixed(6)}</td></tr>
               ${tree.catatan ? `<tr><td style="padding:3px 6px 3px 0;color:#475569;font-weight:bold;vertical-align:top;">Catatan</td><td style="padding:3px 0;">${escapeHtml(tree.catatan)}</td></tr>` : ''}
             </table>
-            ${buildPhotoGalleryHtml('Eviden Sebelum Rabas', '#b45309', beforeRefs)}
-            ${buildPhotoGalleryHtml('Eviden Sesudah Rabas', '#047857', afterRefs)}
+            ${buildPhotoGalleryHtml(isConstruction ? 'Eviden Sebelum Pekerjaan' : 'Eviden Sebelum Rabas', '#b45309', beforeRefs)}
+            ${buildPhotoGalleryHtml(isConstruction ? 'Eviden Sesudah Pekerjaan' : 'Eviden Sesudah Rabas', '#047857', afterRefs)}
           </div>
         </div>
       `.trim();
 
       const extendedFields: Array<[string, string]> = [
         ['id', tree.id],
+        ['itemCategory', isConstruction ? 'konstruksi' : 'pohon'],
         ['waktu', tree.waktu || ''],
         ['penyulang', tree.penyulang || ''],
         ['section', tree.section || ''],

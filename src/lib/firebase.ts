@@ -651,6 +651,7 @@ export async function saveRowTreeToCloud(tree: RowTreeInspection) {
     const dataToSave: Record<string, any> = sanitizeForFirestore({
       ...restTree,
       id: cleanId,
+      itemCategory: tree.itemCategory === 'konstruksi' ? 'konstruksi' : (tree.itemCategory === 'pohon' ? 'pohon' : undefined),
       waktu: String(tree.waktu || nowIso).slice(0, 64),
       penyulang: String(tree.penyulang || '-').slice(0, 128),
       section: String(tree.section || '-').slice(0, 256),
@@ -748,6 +749,7 @@ export async function saveRowTreesBatchToCloud(trees: RowTreeInspection[]) {
 
       const dataToSave = sanitizeForFirestore({
         id: cleanId,
+        itemCategory: tree.itemCategory === 'konstruksi' ? 'konstruksi' : (tree.itemCategory === 'pohon' ? 'pohon' : undefined),
         waktu: String(tree.waktu || nowIso).slice(0, 64),
         penyulang: String(tree.penyulang || '-').slice(0, 128),
         section: String(tree.section || '-').slice(0, 256),
@@ -832,17 +834,21 @@ export async function saveKmzUploadHistoryToCloud(record: KmzUploadHistoryRecord
       targetType:
         record.targetType === 'pohon'
           ? 'pohon'
-          : record.targetType === 'kabel'
-            ? 'kabel'
-            : 'tiang',
+          : record.targetType === 'konstruksi'
+            ? 'konstruksi'
+            : record.targetType === 'kabel'
+              ? 'kabel'
+              : 'tiang',
       importMode:
         record.importMode === 'master'
           ? 'master'
           : record.importMode === 'pohon'
             ? 'pohon'
-            : record.importMode === 'kabel'
-              ? 'kabel'
-              : 'gabung',
+            : record.importMode === 'konstruksi'
+              ? 'konstruksi'
+              : record.importMode === 'kabel'
+                ? 'kabel'
+                : 'gabung',
       pointsCount: Math.max(0, Number(record.pointsCount || 0)),
       spansCount: Math.max(0, Number(record.spansCount || 0)),
       photosCount: typeof record.photosCount === 'number' ? Math.max(0, record.photosCount) : undefined,

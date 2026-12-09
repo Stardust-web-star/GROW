@@ -124,6 +124,7 @@ export function applyPendingTreeCriticality(
   affectedSpanCount: number;
 } {
   const pendingTrees = rowTrees.filter((t) => {
+    if (t.itemCategory === 'konstruksi') return false;
     if (t.keteranganEksekusi === 'Sudah Eksekusi') return false;
     const lat = Number(t.lat);
     const lng = Number(t.lng);

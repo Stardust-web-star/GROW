@@ -96,6 +96,45 @@ const QUICK_TREE_TYPES = [
   'Semak / Ranting Lebat'
 ];
 
+const QUICK_CONSTRUCTION_TYPES = [
+  'Cross Arm / Travers Besi',
+  'Isolator Tumpu (Pin Insulator)',
+  'Isolator Tarik (Suspension)',
+  'Fuse Cut Out (FCO)',
+  'Lightning Arrester (LA)',
+  'Kawat Seling / Guy Wire',
+  'Grounding / Pembumian',
+  'Trafo Tiang / PHB-TR',
+  'Jumper / Konektor TM',
+  'Tiang Beton / Pondasi Tiang'
+];
+
+export const PoleConstructionIcon: React.FC<{ className?: string }> = ({
+  className = 'w-5 h-5'
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M12 2.5V21.5" />
+    <path d="M8.5 21.5H15.5" />
+    <path d="M3.5 7.5H20.5" />
+    <path d="M6.5 11.5L12 7.5L17.5 11.5" />
+    <path d="M5.5 5.2V7.5" />
+    <path d="M12 4.5V7.5" />
+    <path d="M18.5 5.2V7.5" />
+    <circle cx="5.5" cy="4.6" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="3.6" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="18.5" cy="4.6" r="0.9" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 // Format local datetime for datetime-local input (YYYY-MM-DDTHH:mm)
 function getNowLocalDateTimeInput(): string {
   const now = new Date();
@@ -197,11 +236,12 @@ function parseCoordinateString(input: string): { lat: number; lng: number } | nu
   return { lat, lng };
 }
 
-// Embedded Interactive Leaflet Coordinate Picker Modal with Custom Tree Pin
+// Embedded Interactive Leaflet Coordinate Picker Modal with Custom Tree / Construction Pin
 interface CoordinatePickerModalProps {
   initialLat: number;
   initialLng: number;
   poles: PoleData[];
+  mode?: 'pohon' | 'konstruksi';
   onClose: () => void;
   onConfirm: (lat: number, lng: number) => void;
 }
@@ -210,9 +250,11 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
   initialLat,
   initialLng,
   poles,
+  mode = 'pohon',
   onClose,
   onConfirm
 }) => {
+  const isConstruction = mode === 'konstruksi';
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const treeMarkerRef = useRef<L.Marker | null>(null);
@@ -225,22 +267,41 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
   const [layerMode, setLayerMode] = useState<'satellite' | 'streets'>('satellite');
   const [isLocating, setIsLocating] = useState(false);
 
-  const createTreePinIcon = () =>
+  const createPinIcon = () =>
     L.divIcon({
       className: 'custom-tree-picker-pin',
       html: `
         <div style="display:flex; flex-direction:column; align-items:center; transform:translateY(-6px);">
           <div style="
             width: 40px; height: 40px; border-radius: 9999px;
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            background: ${
+              isConstruction
+                ? 'linear-gradient(135deg, #0284c7 0%, #4338ca 100%)'
+                : 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+            };
             border: 3px solid #ffffff;
             box-shadow: 0 8px 20px rgba(0,0,0,0.45);
             display: flex; align-items: center; justify-content: center;
           ">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z"/>
-              <path d="M12 22v-3"/>
-            </svg>
+            ${
+              isConstruction
+                ? `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2.5V21.5"/>
+                    <path d="M8.5 21.5H15.5"/>
+                    <path d="M3.5 7.5H20.5"/>
+                    <path d="M6.5 11.5L12 7.5L17.5 11.5"/>
+                    <path d="M5.5 5.2V7.5"/>
+                    <path d="M12 4.5V7.5"/>
+                    <path d="M18.5 5.2V7.5"/>
+                    <circle cx="5.5" cy="4.6" r="1" fill="#ffffff" stroke="none"/>
+                    <circle cx="12" cy="3.6" r="1" fill="#ffffff" stroke="none"/>
+                    <circle cx="18.5" cy="4.6" r="1" fill="#ffffff" stroke="none"/>
+                  </svg>`
+                : `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z"/>
+                    <path d="M12 22v-3"/>
+                  </svg>`
+            }
           </div>
           <div style="width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-top: 9px solid #ffffff; margin-top: -2px;"></div>
         </div>
@@ -281,7 +342,7 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
     });
 
     const marker = L.marker([initialLat, initialLng], {
-      icon: createTreePinIcon(),
+      icon: createPinIcon(),
       draggable: true
     }).addTo(map);
     treeMarkerRef.current = marker;
@@ -305,7 +366,7 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
       mapRef.current = null;
       treeMarkerRef.current = null;
     };
-  }, [initialLat, initialLng, poles]);
+  }, [initialLat, initialLng, poles, isConstruction]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -344,13 +405,29 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col animate-modal-pop max-h-[90vh]">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-500/30">
-              <TreePine className="w-4 h-4" />
+            <div
+              className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+                isConstruction
+                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30'
+                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+              }`}
+            >
+              {isConstruction ? (
+                <PoleConstructionIcon className="w-4 h-4" />
+              ) : (
+                <TreePine className="w-4 h-4" />
+              )}
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-900 dark:text-white">Tentukan Koordinat Pohon di Peta</h3>
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                {isConstruction
+                  ? 'Tentukan Koordinat Konstruksi di Peta'
+                  : 'Tentukan Koordinat Pohon di Peta'}
+              </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Ketuk peta atau geser pin pohon untuk menentukan posisi tepat pohon
+                {isConstruction
+                  ? 'Ketuk peta atau geser pin konstruksi untuk menentukan posisi tepat konstruksi jaringan'
+                  : 'Ketuk peta atau geser pin pohon untuk menentukan posisi tepat pohon'}
               </p>
             </div>
           </div>
@@ -387,8 +464,16 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
             </button>
           </div>
 
-          <div className="absolute bottom-3 left-3 z-[400] bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-xl border border-emerald-500/40 text-xs font-mono shadow-lg flex items-center gap-2">
-            <TreePine className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <div
+            className={`absolute bottom-3 left-3 z-[400] bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-xl border text-xs font-mono shadow-lg flex items-center gap-2 ${
+              isConstruction ? 'border-sky-500/40' : 'border-emerald-500/40'
+            }`}
+          >
+            {isConstruction ? (
+              <PoleConstructionIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            ) : (
+              <TreePine className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            )}
             <span>
               {pickedCoords.lat.toFixed(6)}, {pickedCoords.lng.toFixed(6)}
             </span>
@@ -410,7 +495,11 @@ const CoordinatePickerModal: React.FC<CoordinatePickerModalProps> = ({
             <button
               type="button"
               onClick={() => onConfirm(pickedCoords.lat, pickedCoords.lng)}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md cursor-pointer flex items-center gap-1.5 btn-tactile"
+              className={`px-4 py-2 rounded-xl text-white text-xs font-black shadow-md cursor-pointer flex items-center gap-1.5 btn-tactile ${
+                isConstruction
+                  ? 'bg-sky-600 hover:bg-sky-500'
+                  : 'bg-emerald-600 hover:bg-emerald-500'
+              }`}
             >
               <Check className="w-4 h-4" />
               <span>Gunakan Koordinat Ini</span>
@@ -455,7 +544,9 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
 
   // View State: 'list' vs 'form'
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<'pohon' | 'konstruksi'>('pohon');
   const [editingTree, setEditingTree] = useState<RowTreeInspection | null>(null);
+  const isConstructionMode = formMode === 'konstruksi';
 
   // Confirm delete inline id
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -526,8 +617,9 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
     };
   }, []);
 
-  const openNewForm = () => {
+  const openNewForm = (mode: 'pohon' | 'konstruksi' = 'pohon') => {
     setEditingTree(null);
+    setFormMode(mode);
     setWaktu(getNowLocalDateTimeInput());
     setPenyulang(allFeederOptions[0] || 'FEEDER PASSO');
     setSection('');
@@ -546,6 +638,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
 
   const openEditForm = (tree: RowTreeInspection) => {
     setEditingTree(tree);
+    setFormMode(tree.itemCategory === 'konstruksi' ? 'konstruksi' : 'pohon');
     // Normalize waktu for datetime-local if possible
     let waktuFormatted = tree.waktu || getNowLocalDateTimeInput();
     if (waktuFormatted.length > 16 && waktuFormatted.includes('T')) {
@@ -669,13 +762,21 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
       return;
     }
     if (!pohon.trim()) {
-      setFormError('Jenis / nama pohon wajib diisi.');
+      setFormError(
+        isConstructionMode
+          ? 'Jenis / komponen konstruksi wajib diisi.'
+          : 'Jenis / nama pohon wajib diisi.'
+      );
       return;
     }
 
     const parsedCoords = parseCoordinateString(coordText);
     if (!parsedCoords) {
-      setFormError('Format Koordinat Pohon tidak valid. Gunakan format: Latitude, Longitude (contoh: -3.628500, 128.232100).');
+      setFormError(
+        isConstructionMode
+          ? 'Format Koordinat Konstruksi tidak valid. Gunakan format: Latitude, Longitude (contoh: -3.628500, 128.232100).'
+          : 'Format Koordinat Pohon tidak valid. Gunakan format: Latitude, Longitude (contoh: -3.628500, 128.232100).'
+      );
       return;
     }
 
@@ -692,7 +793,8 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
       const record: RowTreeInspection = {
         id:
           editingTree?.id ||
-          `TREE-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          `${isConstructionMode ? 'KONST' : 'TREE'}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        itemCategory: isConstructionMode ? 'konstruksi' : 'pohon',
         waktu: waktu.trim(),
         penyulang: penyulang.trim(),
         section: section.trim(),
@@ -714,7 +816,11 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
       setIsFormOpen(false);
       setEditingTree(null);
     } catch {
-      setFormError('Terjadi kendala saat menyimpan data inspeksi pohon.');
+      setFormError(
+        isConstructionMode
+          ? 'Terjadi kendala saat menyimpan data inspeksi konstruksi.'
+          : 'Terjadi kendala saat menyimpan data inspeksi pohon.'
+      );
     } finally {
       setIsSaving(false);
     }
@@ -739,6 +845,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
   }, [rowTrees, searchQuery, statusFilter, feederFilter, eksekutorFilter]);
 
   const totalCount = rowTrees.length;
+  const konstruksiCount = rowTrees.filter((t) => t.itemCategory === 'konstruksi').length;
   const belumCount = rowTrees.filter((t) => t.keteranganEksekusi === 'Belum Eksekusi').length;
   const sudahCount = rowTrees.filter((t) => t.keteranganEksekusi === 'Sudah Eksekusi').length;
 
@@ -851,16 +958,36 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
               </button>
               <div>
                 <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-                  <TreePine className="w-5 h-5 text-emerald-500 shrink-0" />
-                  <span>{editingTree ? 'Edit Form Peta Pohon' : 'Form Peta Pohon'}</span>
+                  {isConstructionMode ? (
+                    <PoleConstructionIcon className="w-5 h-5 text-sky-500 shrink-0" />
+                  ) : (
+                    <TreePine className="w-5 h-5 text-emerald-500 shrink-0" />
+                  )}
+                  <span>
+                    {isConstructionMode
+                      ? editingTree
+                        ? 'Edit Form Peta Konstruksi'
+                        : 'Form Peta Konstruksi'
+                      : editingTree
+                        ? 'Edit Form Peta Pohon'
+                        : 'Form Peta Pohon'}
+                  </span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                  Inspeksi ROW Sebelum &amp; Sesudah Pekerjaan Rabas Pohon
+                  {isConstructionMode
+                    ? 'Inspeksi & Pekerjaan Pemeliharaan Konstruksi Tiang & Jaringan'
+                    : 'Inspeksi ROW Sebelum & Sesudah Pekerjaan Rabas Pohon'}
                 </p>
               </div>
             </div>
 
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+            <span
+              className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+                isConstructionMode
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+              }`}
+            >
               <Users className="w-3.5 h-3.5" />
               <span>{currentUser?.userId}</span>
             </span>
@@ -971,42 +1098,49 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
             />
           </div>
 
-          {/* 4. Pohon * */}
+          {/* 4. Pohon / Konstruksi * */}
           <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-2.5">
             <label className="block text-sm font-bold text-slate-800 dark:text-slate-100">
-              Pohon <span className="text-sky-500 font-black">*</span>
+              {isConstructionMode ? 'Konstruksi' : 'Pohon'} <span className="text-sky-500 font-black">*</span>
             </label>
             <input
               type="text"
               value={pohon}
               onChange={(e) => setPohon(e.target.value)}
-              placeholder="Masukkan jenis pohon (misal: Pohon Kelapa, Mangga, Bambu)"
+              placeholder={
+                isConstructionMode
+                  ? 'Masukkan jenis komponen konstruksi tiang (misal: Cross Arm, Isolator Tumpu, FCO)'
+                  : 'Masukkan jenis pohon (misal: Pohon Kelapa, Mangga, Bambu)'
+              }
               required
               className="w-full bg-slate-50 dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-900 dark:text-white outline-none transition-all"
             />
             <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {QUICK_TREE_TYPES.map((treeType) => (
+              {(isConstructionMode ? QUICK_CONSTRUCTION_TYPES : QUICK_TREE_TYPES).map((itemName) => (
                 <button
-                  key={treeType}
+                  key={itemName}
                   type="button"
-                  onClick={() => setPohon(treeType)}
+                  onClick={() => setPohon(itemName)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer chip-interactive ${
-                    pohon === treeType
-                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-xs'
+                    pohon === itemName
+                      ? isConstructionMode
+                        ? 'bg-sky-600 text-white border-sky-500 shadow-xs'
+                        : 'bg-emerald-600 text-white border-emerald-500 shadow-xs'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
                   }`}
                 >
-                  {treeType}
+                  {itemName}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* 5. Koordinat Pohon * */}
+          {/* 5. Koordinat Pohon / Konstruksi * */}
           <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
             <div className="flex items-center justify-between gap-2">
               <label className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                Koordinat Pohon <span className="text-sky-500 font-black">*</span>
+                {isConstructionMode ? 'Koordinat Konstruksi' : 'Koordinat Pohon'}{' '}
+                <span className="text-sky-500 font-black">*</span>
               </label>
               {gpsFeedback && (
                 <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
@@ -1024,7 +1158,11 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                 required
                 className="w-full bg-slate-50 dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 rounded-xl px-3.5 py-2.5 pr-10 text-sm font-mono font-semibold text-slate-900 dark:text-white outline-none transition-all"
               />
-              <MapPin className="w-4 h-4 text-emerald-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {isConstructionMode ? (
+                <PoleConstructionIcon className="w-4 h-4 text-sky-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              ) : (
+                <MapPin className="w-4 h-4 text-emerald-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -1041,14 +1179,28 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
               <button
                 type="button"
                 onClick={() => setShowCoordPickerModal(true)}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40 text-xs font-bold cursor-pointer transition-all btn-tactile"
+                className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-all btn-tactile ${
+                  isConstructionMode
+                    ? 'bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/40'
+                    : 'bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/40'
+                }`}
               >
                 <MapIcon className="w-4 h-4" />
                 <span>Pilih Titik di Peta</span>
               </button>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Titik koordinat ini akan otomatis tampil di <b>Peta GIS</b> dengan ikon <b>Logo Pohon</b>.
+              {isConstructionMode ? (
+                <>
+                  Titik koordinat ini akan otomatis tampil di <b>Peta GIS</b> dengan ikon{' '}
+                  <b>Konstruksi Jaringan</b>.
+                </>
+              ) : (
+                <>
+                  Titik koordinat ini akan otomatis tampil di <b>Peta GIS</b> dengan ikon{' '}
+                  <b>Logo Pohon</b>.
+                </>
+              )}
             </p>
           </div>
 
@@ -1066,7 +1218,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                   </span>
                 </div>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shrink-0">
-                  Sebelum Rabas
+                  {isConstructionMode ? 'Sebelum Pekerjaan' : 'Sebelum Rabas'}
                 </span>
               </div>
 
@@ -1080,7 +1232,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                           setLightboxPhoto({
                             urls: evidenSebelumList,
                             activeIndex: idx,
-                            title: `Eviden Sebelum - ${pohon || 'Pohon ROW'}`,
+                            title: `Eviden Sebelum - ${pohon || (isConstructionMode ? 'Konstruksi Jaringan' : 'Pohon ROW')}`,
                             subtitle: `${penyulang} · ${section}`
                           })
                         }
@@ -1186,7 +1338,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                   </span>
                 </div>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 shrink-0">
-                  Sesudah Rabas
+                  {isConstructionMode ? 'Sesudah Pekerjaan' : 'Sesudah Rabas'}
                 </span>
               </div>
 
@@ -1200,7 +1352,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                           setLightboxPhoto({
                             urls: evidenSesudahList,
                             activeIndex: idx,
-                            title: `Eviden Sesudah - ${pohon || 'Pohon ROW'}`,
+                            title: `Eviden Sesudah - ${pohon || (isConstructionMode ? 'Konstruksi Jaringan' : 'Pohon ROW')}`,
                             subtitle: `${penyulang} · ${section}`
                           })
                         }
@@ -1394,7 +1546,11 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
               rows={2}
               value={catatan}
               onChange={(e) => setCatatan(e.target.value)}
-              placeholder="Catatan kondisi jaringan, jarak dahan ke konduktor, izin pemilik pohon, dll..."
+              placeholder={
+                isConstructionMode
+                  ? 'Catatan kondisi konstruksi tiang, material yang diganti/terpasang, atau kondisi jaringan...'
+                  : 'Catatan kondisi jaringan, jarak dahan ke konduktor, izin pemilik pohon, dll...'
+              }
               className="w-full bg-slate-50 dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs font-medium text-slate-900 dark:text-white outline-none transition-all"
             />
           </div>
@@ -1432,6 +1588,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
             initialLat={currentParsedCoords.lat}
             initialLng={currentParsedCoords.lng}
             poles={poles}
+            mode={formMode}
             onClose={() => setShowCoordPickerModal(false)}
             onConfirm={(lat, lng) => {
               setCoordText(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
@@ -1571,20 +1728,18 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {onOpenDailyRecapWhatsApp && (
-            <button
-              type="button"
-              onClick={() => onOpenDailyRecapWhatsApp(recapDate)}
-              className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
-              title="Kirim rekapan pekerjaan harian Inspeksi ROW ke WhatsApp"
-            >
-              <WhatsAppIcon className="w-4 h-4 shrink-0" />
-              <span>Kirim Rekap WA</span>
-            </button>
-          )}
           <button
             type="button"
-            onClick={openNewForm}
+            onClick={() => openNewForm('konstruksi')}
+            className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-500/35 text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 btn-tactile"
+            title="Input Form Peta Konstruksi Tiang & Jaringan"
+          >
+            <PoleConstructionIcon className="w-4 h-4 shrink-0" />
+            <span>Input Form Peta Konstruksi</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openNewForm('pohon')}
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-emerald-600/25 cursor-pointer btn-tactile whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -2013,7 +2168,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                 ))}
                 <button
                   type="button"
-                  onClick={openNewForm}
+                  onClick={() => openNewForm('pohon')}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md cursor-pointer btn-tactile"
                 >
                   <Plus className="w-4 h-4" />
@@ -2039,7 +2194,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                       <th className="py-2.5 px-3 w-10">No</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Waktu</th>
                       <th className="py-2.5 px-3">Penyulang &amp; Section</th>
-                      <th className="py-2.5 px-3">Jenis Pohon</th>
+                      <th className="py-2.5 px-3">Pohon / Konstruksi</th>
                       <th className="py-2.5 px-3">Petugas</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Eviden Foto</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Status Eksekusi</th>
@@ -2051,6 +2206,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                       const beforePhotos = getTreeBeforePhotos(tree);
                       const afterPhotos = getTreeAfterPhotos(tree);
                       const isDone = tree.keteranganEksekusi === 'Sudah Eksekusi';
+                      const isConstruction = tree.itemCategory === 'konstruksi';
                       const dateKey = extractTreeDateKey(tree);
                       return (
                         <tr
@@ -2077,8 +2233,13 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                             </div>
                           </td>
                           <td className="py-2.5 px-3 align-top min-w-[160px]">
-                            <div className="font-bold text-slate-900 dark:text-white">
-                              {tree.pohon}
+                            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              {isConstruction ? (
+                                <PoleConstructionIcon className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                              ) : (
+                                <TreePine className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                              )}
+                              <span>{tree.pohon}</span>
                             </div>
                             {tree.catatan && (
                               <div className="text-[10.5px] text-slate-500 dark:text-slate-400 italic line-clamp-2 mt-0.5">
@@ -2201,15 +2362,17 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-xs card-interactive">
           <div className="flex items-center justify-between">
             <span className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400">
-              Total Titik Pohon
+              {konstruksiCount > 0 ? 'Total Titik ROW & Konstruksi' : 'Total Titik Pohon'}
             </span>
             <TreePine className="w-4 h-4 text-emerald-500 shrink-0" />
           </div>
-          <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1">
+          <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
             {totalCount}
           </div>
           <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
-            Tampil di Peta GIS
+            {konstruksiCount > 0
+              ? `${totalCount - konstruksiCount} pohon · ${konstruksiCount} konstruksi`
+              : 'Tampil di Peta GIS'}
           </div>
         </div>
 
@@ -2252,7 +2415,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari jenis pohon, section, penyulang, atau tim..."
+            placeholder="Cari jenis pohon/konstruksi, section, penyulang, atau tim..."
             className="w-full bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
           />
         </div>
@@ -2310,7 +2473,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
           {rowTrees.length === 0 && (
             <button
               type="button"
-              onClick={openNewForm}
+              onClick={() => openNewForm('pohon')}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md cursor-pointer btn-tactile"
             >
               <Plus className="w-4 h-4" />
@@ -2322,6 +2485,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredTrees.map((tree) => {
             const isDone = tree.keteranganEksekusi === 'Sudah Eksekusi';
+            const isConstruction = tree.itemCategory === 'konstruksi';
             return (
               <div
                 key={tree.id}
@@ -2354,17 +2518,32 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                   <div className="flex items-start gap-2.5 pt-0.5">
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-                        isDone
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                        isConstruction
+                          ? isDone
+                            ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30'
+                            : 'bg-indigo-500/15 text-indigo-600 dark:text-sky-300 border-sky-500/30'
+                          : isDone
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
                       }`}
                     >
-                      <TreePine className="w-5 h-5" />
+                      {isConstruction ? (
+                        <PoleConstructionIcon className="w-5 h-5" />
+                      ) : (
+                        <TreePine className="w-5 h-5" />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <h3 className="font-black text-sm text-slate-900 dark:text-white truncate">
-                        {tree.pohon}
-                      </h3>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="font-black text-sm text-slate-900 dark:text-white truncate">
+                          {tree.pohon}
+                        </h3>
+                        {isConstruction && (
+                          <span className="text-[9.5px] font-black uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30 shrink-0">
+                            Konstruksi
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs font-bold text-teal-600 dark:text-teal-400 truncate">
                         {tree.penyulang}
                       </p>
@@ -2525,8 +2704,16 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                       <button
                         type="button"
                         onClick={() => onFocusTreeOnMap(tree)}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer btn-tactile shadow-xs"
-                        title="Lihat ikon pohon ini pada Peta GIS"
+                        className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-white text-xs font-bold cursor-pointer btn-tactile shadow-xs ${
+                          isConstruction
+                            ? 'bg-sky-600 hover:bg-sky-500'
+                            : 'bg-emerald-600 hover:bg-emerald-500'
+                        }`}
+                        title={
+                          isConstruction
+                            ? 'Lihat ikon konstruksi ini pada Peta GIS'
+                            : 'Lihat ikon pohon ini pada Peta GIS'
+                        }
                       >
                         <Eye className="w-3.5 h-3.5" />
                         <span>Lihat di Peta</span>
@@ -2546,7 +2733,7 @@ export const RowTreeInspectionManager: React.FC<RowTreeInspectionManagerProps> =
                         type="button"
                         onClick={() => setConfirmDeleteId(tree.id)}
                         className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-600 text-rose-600 dark:text-rose-400 hover:text-white border border-rose-500/25 cursor-pointer transition-colors"
-                        title="Hapus data inspeksi pohon"
+                        title={isConstruction ? 'Hapus data inspeksi konstruksi' : 'Hapus data inspeksi pohon'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

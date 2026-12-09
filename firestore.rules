@@ -155,6 +155,7 @@ service cloud.firestore {
              (!('evidenSebelumList' in data) || data.evidenSebelumList == null || (data.evidenSebelumList is list && data.evidenSebelumList.size() <= 5 && (data.evidenSebelumList.size() == 0 || (data.evidenSebelumList[0] is string && data.evidenSebelumList[0].size() <= 160000)))) &&
              (!('evidenSesudahList' in data) || data.evidenSesudahList == null || (data.evidenSesudahList is list && data.evidenSesudahList.size() <= 5 && (data.evidenSesudahList.size() == 0 || (data.evidenSesudahList[0] is string && data.evidenSesudahList[0].size() <= 160000)))) &&
              (!('catatan' in data) || data.catatan == null || (data.catatan is string && data.catatan.size() <= 1000)) &&
+             (!('itemCategory' in data) || data.itemCategory == null || (data.itemCategory is string && data.itemCategory in ['pohon', 'konstruksi'])) &&
              (!('createdByUserId' in data) || data.createdByUserId == null || (data.createdByUserId is string && data.createdByUserId.size() <= 64)) &&
              (!('createdAt' in data) || data.createdAt == null || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64));
@@ -171,8 +172,8 @@ service cloud.firestore {
     function isValidKmzUploadHistory(data) {
       return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
              data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 256 &&
-             data.targetType is string && data.targetType in ['tiang', 'pohon', 'kabel'] &&
-             data.importMode is string && data.importMode in ['gabung', 'master', 'pohon', 'kabel'] &&
+             data.targetType is string && data.targetType in ['tiang', 'pohon', 'konstruksi', 'kabel'] &&
+             data.importMode is string && data.importMode in ['gabung', 'master', 'pohon', 'konstruksi', 'kabel'] &&
              data.pointsCount is number && data.pointsCount >= 0 &&
              data.spansCount is number && data.spansCount >= 0 &&
              (!('photosCount' in data) || data.photosCount == null || (data.photosCount is number && data.photosCount >= 0)) &&
