@@ -28,6 +28,7 @@ import {
   MapPin,
   Search
 } from 'lucide-react';
+import { safeSessionGet, safeSessionSet } from '../lib/safeStorage';
 
 interface AiPredictiveDashboardProps {
   poles: PoleData[];
@@ -53,14 +54,14 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
 
   const [analysis, setAnalysis] = useState<AiAnalysisResult | null>(() => {
     try {
-      const cached = sessionStorage.getItem('pln_ai_analysis_cache');
+      const cached = safeSessionGet('pln_ai_analysis_cache');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (parsed && parsed._signature === datasetSignature && parsed.result) {
           return parsed.result;
         }
       }
-    } catch (e) {}
+    } catch {}
     return null;
   });
   const fetchedSigRef = React.useRef<string | null>(analysis ? datasetSignature : null);
@@ -139,9 +140,7 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
             networkHealth: healthMetrics
           };
           setAnalysis(normalizedData);
-          try {
-            sessionStorage.setItem('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: normalizedData }));
-          } catch (e) {}
+          safeSessionSet('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: normalizedData }));
           setLoading(false);
           return;
         }
@@ -154,9 +153,7 @@ export const AiPredictiveDashboard: React.FC<AiPredictiveDashboardProps> = ({
     try {
       const localData = generateLocalAiAnalysis(poles, outageHours, tariffPerKwh, spans);
       setAnalysis(localData);
-      try {
-        sessionStorage.setItem('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: localData }));
-      } catch (e) {}
+      safeSessionSet('pln_ai_analysis_cache', JSON.stringify({ _signature: datasetSignature, result: localData }));
     } catch (fallbackErr: any) {
       setError(fallbackErr.message || 'Gagal menghitung analisis GROW AI');
     } finally {

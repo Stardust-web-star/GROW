@@ -25,6 +25,7 @@ import {
   getTodayDateKey,
   getYesterdayDateKey
 } from '../utils/rowRecapUtils';
+import { safeLocalGet } from '../lib/safeStorage';
 
 // Authentic WhatsApp SVG Icon
 export const WhatsAppIcon: React.FC<{ className?: string; size?: number }> = ({ className = "w-5 h-5", size }) => (
@@ -115,11 +116,11 @@ export const WhatsAppReportModal: React.FC<WhatsAppReportModalProps> = ({
     if (initialRowDailyDate) setSelectedRowDailyDate(initialRowDailyDate);
   }, [isOpen, initialCategory, initialSpkId, initialPoleId, initialTreeId, initialRowDailyDate]);
 
-  // Signatory names from localStorage (same as SpkManager)
-  const managerName = localStorage.getItem('pln_manager_name') || 'M. Ridwan Pelupessy';
-  const managerNip = localStorage.getItem('pln_manager_nip') || '8812039482';
-  const supervisorName = localStorage.getItem('pln_supervisor_name') || 'Ahmad Latuconsina';
-  const supervisorNip = localStorage.getItem('pln_supervisor_nip') || '9114028391';
+  // Signatory names from safe storage (same as SpkManager)
+  const managerName = safeLocalGet('pln_manager_name') || 'M. Ridwan Pelupessy';
+  const managerNip = safeLocalGet('pln_manager_nip') || '8812039482';
+  const supervisorName = safeLocalGet('pln_supervisor_name') || 'Ahmad Latuconsina';
+  const supervisorNip = safeLocalGet('pln_supervisor_nip') || '9114028391';
 
   // Quick recipient presets
   const RECIPIENT_PRESETS = [

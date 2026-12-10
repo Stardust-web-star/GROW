@@ -25,6 +25,7 @@ import {
   deleteKmzUploadHistoryFromCloud,
   saveAppStateToCloud,
   saveMasterSnapshotChunksToCloud,
+  publishMasterSnapshotToCloud,
   clearAllCollectionDocsFromCloud,
   isQuotaExceededError
 } from './firebase';
@@ -55,6 +56,16 @@ export type OutboxOp =
       key: string;
       type: 'saveMasterSnapshot';
       payload: { version: string; poles: PoleData[]; spans: CableSpan[] };
+      createdAt: number;
+      attempts: number;
+    }
+  | {
+      key: string;
+      type: 'publishMasterSnapshot';
+      payload: {
+        masterSnapshot: { version: string; poles: PoleData[]; spans: CableSpan[] };
+        appState: Partial<AppSyncState>;
+      };
       createdAt: number;
       attempts: number;
     }
@@ -91,6 +102,14 @@ export type NewOutboxOp =
     }
   | {
       key: string;
+      type: 'publishMasterSnapshot';
+      payload: {
+        masterSnapshot: { version: string; poles: PoleData[]; spans: CableSpan[] };
+        appState: Partial<AppSyncState>;
+      };
+    }
+  | {
+      key: string;
       type: 'clearCollection';
       payload: { collectionName: 'poles' | 'spans' | 'spks' | 'master_chunks' };
     };
@@ -102,11 +121,14 @@ export interface OutboxStatus {
   quotaBlocked: boolean;
 }
 
+const QUOTA_COOLDOWN_MS = 60_000;
+
 let queue: OutboxOp[] = [];
 let hydrated = false;
 let isFlushing = false;
 let lastFlushError: string | null = null;
 let quotaBlocked = false;
+let lastQuotaBlockedAt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let initializedListeners = false;
 
@@ -187,7 +209,7 @@ function mergeOutboxLists(a: OutboxOp[], b: OutboxOp[]): OutboxOp[] {
   return Array.from(map.values()).sort((x, y) => x.createdAt - y.createdAt);
 }
 
-function upsertQueueItem(op: NewOutboxOp) {
+function upsertQueueItem(op: NewOutboxOp): Promise<void> {
   const now = Date.now();
   const nextItem: OutboxOp = { ...(op as any), createdAt: now, attempts: 0 };
   const idx = queue.findIndex((q) => q.key === op.key);
@@ -208,8 +230,9 @@ function upsertQueueItem(op: NewOutboxOp) {
   } else {
     queue.push(nextItem);
   }
-  void persistQueue();
-  scheduleRetry(15_000);
+  const persistPromise = persistQueue();
+  scheduleRetry(quotaBlocked ? QUOTA_COOLDOWN_MS : 15_000);
+  return persistPromise;
 }
 
 function removeQueueKey(key: string) {
@@ -277,6 +300,9 @@ async function executeOutboxOp(op: OutboxOp): Promise<void> {
     case 'saveMasterSnapshot':
       await saveMasterSnapshotChunksToCloud(op.payload.version, op.payload.poles, op.payload.spans);
       return;
+    case 'publishMasterSnapshot':
+      await publishMasterSnapshotToCloud(op.payload.masterSnapshot, op.payload.appState);
+      return;
     case 'clearCollection':
       await clearAllCollectionDocsFromCloud(op.payload.collectionName);
       return;
@@ -308,9 +334,13 @@ export async function executeWithOutbox(op: NewOutboxOp): Promise<boolean> {
   await hydrateOutbox();
   const fullOp: OutboxOp = { ...(op as any), createdAt: Date.now(), attempts: 0 };
 
-  // If browser already reports offline, enqueue immediately without hanging UI
+  // If browser already reports offline or daily quota cooldown is active, enqueue reliably without wasted requests
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    upsertQueueItem(op);
+    await upsertQueueItem(op);
+    return false;
+  }
+  if (quotaBlocked && Date.now() - lastQuotaBlockedAt < QUOTA_COOLDOWN_MS) {
+    await upsertQueueItem(op);
     return false;
   }
 
@@ -319,12 +349,16 @@ export async function executeWithOutbox(op: NewOutboxOp): Promise<boolean> {
     removeQueueKey(op.key);
     lastFlushError = null;
     quotaBlocked = false;
+    lastQuotaBlockedAt = 0;
     notifyStatusListeners();
     return true;
   } catch (err) {
     lastFlushError = err instanceof Error ? err.message : String(err);
     quotaBlocked = isQuotaExceededError(err);
-    upsertQueueItem(op);
+    if (quotaBlocked) {
+      lastQuotaBlockedAt = Date.now();
+    }
+    await upsertQueueItem(op);
     return false;
   }
 }
@@ -341,10 +375,14 @@ export async function flushCloudOutbox(forceIgnoreQuotaCooldown = false): Promis
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { flushed: 0, remaining: queue.length, quotaBlocked };
   }
+  if (quotaBlocked && !forceIgnoreQuotaCooldown && Date.now() - lastQuotaBlockedAt < QUOTA_COOLDOWN_MS) {
+    return { flushed: 0, remaining: queue.length, quotaBlocked };
+  }
 
   isFlushing = true;
   if (forceIgnoreQuotaCooldown) {
     quotaBlocked = false;
+    lastQuotaBlockedAt = 0;
   }
   notifyStatusListeners();
 
@@ -358,10 +396,12 @@ export async function flushCloudOutbox(forceIgnoreQuotaCooldown = false): Promis
         flushed++;
         lastFlushError = null;
         quotaBlocked = false;
+        lastQuotaBlockedAt = 0;
       } catch (err) {
         lastFlushError = err instanceof Error ? err.message : String(err);
         if (isQuotaExceededError(err)) {
           quotaBlocked = true;
+          lastQuotaBlockedAt = Date.now();
           break;
         }
         const target = queue.find((q) => q.key === item.key);

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, MapPin, AlertCircle, RefreshCw } from 'lucide-react';
+import { safeLocalSet, safeSessionSet } from '../lib/safeStorage';
 
 interface GeoLocationPermissionModalProps {
   isOpen: boolean;
@@ -35,11 +36,7 @@ export const GeoLocationPermissionModal: React.FC<GeoLocationPermissionModalProp
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setIsLoading(false);
-        try {
-          localStorage.setItem('pln_geo_permission', 'granted');
-        } catch {
-          // Ignore storage quota
-        }
+        safeLocalSet('pln_geo_permission', 'granted');
         if (onAllowSuccess) {
           onAllowSuccess({
             lat: pos.coords.latitude,
@@ -74,11 +71,7 @@ export const GeoLocationPermissionModal: React.FC<GeoLocationPermissionModalProp
   };
 
   const handleDisallow = () => {
-    try {
-      sessionStorage.setItem('pln_geo_disallowed', 'true');
-    } catch {
-      // Ignore
-    }
+    safeSessionSet('pln_geo_disallowed', 'true');
     if (onDisallow) {
       onDisallow();
     }

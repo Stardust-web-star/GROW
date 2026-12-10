@@ -3,6 +3,7 @@ import { MaintenanceWorkOrder, PoleData } from '../types';
 import { FileText, Plus, Printer, CheckCircle, Clock, Zap, Calendar, UserCheck, Edit3, RotateCcw, ArrowLeft, Search, ShieldCheck, MapPin, AlertTriangle, Layers, ChevronRight, Eye, Trash2 } from 'lucide-react';
 import plnOfficialLogo from '../assets/images/Logo_PLN.png';
 import { WhatsAppIcon } from './WhatsAppReportModal';
+import { safeLocalGet, safeLocalSet } from '../lib/safeStorage';
 
 interface SpkManagerProps {
   spks: MaintenanceWorkOrder[];
@@ -50,16 +51,16 @@ export const SpkManager: React.FC<SpkManagerProps> = ({
   const DEFAULT_SUPERVISOR_NIP = '9114028391';
 
   const [managerName, setManagerName] = useState<string>(() => {
-    return localStorage.getItem('pln_manager_name') || DEFAULT_MANAGER_NAME;
+    return safeLocalGet('pln_manager_name') || DEFAULT_MANAGER_NAME;
   });
   const [managerNip, setManagerNip] = useState<string>(() => {
-    return localStorage.getItem('pln_manager_nip') || DEFAULT_MANAGER_NIP;
+    return safeLocalGet('pln_manager_nip') || DEFAULT_MANAGER_NIP;
   });
   const [supervisorName, setSupervisorName] = useState<string>(() => {
-    return localStorage.getItem('pln_supervisor_name') || DEFAULT_SUPERVISOR_NAME;
+    return safeLocalGet('pln_supervisor_name') || DEFAULT_SUPERVISOR_NAME;
   });
   const [supervisorNip, setSupervisorNip] = useState<string>(() => {
-    return localStorage.getItem('pln_supervisor_nip') || DEFAULT_SUPERVISOR_NIP;
+    return safeLocalGet('pln_supervisor_nip') || DEFAULT_SUPERVISOR_NIP;
   });
 
   const [showSignatoryModal, setShowSignatoryModal] = useState<boolean>(false);
@@ -88,10 +89,10 @@ export const SpkManager: React.FC<SpkManagerProps> = ({
     setSupervisorName(cleanSupervisorName);
     setSupervisorNip(cleanSupervisorNip);
 
-    localStorage.setItem('pln_manager_name', cleanManagerName);
-    localStorage.setItem('pln_manager_nip', cleanManagerNip);
-    localStorage.setItem('pln_supervisor_name', cleanSupervisorName);
-    localStorage.setItem('pln_supervisor_nip', cleanSupervisorNip);
+    safeLocalSet('pln_manager_name', cleanManagerName);
+    safeLocalSet('pln_manager_nip', cleanManagerNip);
+    safeLocalSet('pln_supervisor_name', cleanSupervisorName);
+    safeLocalSet('pln_supervisor_nip', cleanSupervisorNip);
 
     setShowSignatoryModal(false);
   };

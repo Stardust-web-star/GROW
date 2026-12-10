@@ -13,6 +13,7 @@ import {
   collection,
   query,
   where,
+  limit,
   onSnapshot,
   setDoc,
   deleteDoc,
@@ -102,7 +103,9 @@ export function markCloudSyncSuccess() {
 export function markCloudSyncFailure(error: unknown) {
   const msg = error instanceof Error ? error.message : String(error);
   const quota = isQuotaExceededError(error);
-  syncDiagnostics.quotaExceeded = quota;
+  if (quota) {
+    syncDiagnostics.quotaExceeded = true;
+  }
   if (quota || isNetworkOrOfflineError(error)) {
     syncDiagnostics.cloudReachable = false;
   }
@@ -194,7 +197,7 @@ function createResilientFirestore(): Firestore {
 export const db = createResilientFirestore();
 export const auth = getAuth(app);
 
-// Test Connection on application boot
+// Test Connection (called after login or manual recovery, avoiding pre-login Firestore quota consumption)
 export async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -209,7 +212,6 @@ export async function testConnection() {
     }
   }
 }
-void testConnection();
 
 export type MasterDatasetMode = 'default' | 'custom' | 'cleared';
 
@@ -264,14 +266,31 @@ export async function touchSystemMeta(meta: Partial<SystemMetaState>) {
   return saveAppStateToCloud(meta);
 }
 
-// Real-time synchronization listeners (with fromCache metadata awareness)
+export interface SubscriptionMeta {
+  fromCache: boolean;
+  incremental?: boolean;
+}
+
+export interface IncrementalSubscriptionOptions {
+  sinceUpdatedAt?: string | null;
+  maxDocs?: number;
+}
+
+// Real-time synchronization listeners (bounded & incremental to protect daily read quota across devices)
 export function subscribeToPoles(
-  onUpdate: (poles: PoleData[], meta?: { fromCache: boolean }) => void,
-  onError?: (err: any) => void
+  onUpdate: (poles: PoleData[], meta?: SubscriptionMeta) => void,
+  onError?: (err: any) => void,
+  options?: IncrementalSubscriptionOptions
 ) {
   const path = 'poles';
+  const isIncremental = Boolean(options?.sinceUpdatedAt);
+  const maxDocs = options?.maxDocs ?? 1500;
+  const q = isIncremental
+    ? query(collection(db, path), where('updatedAt', '>=', options!.sinceUpdatedAt!), limit(maxDocs))
+    : query(collection(db, path), limit(maxDocs));
+
   return onSnapshot(
-    collection(db, path),
+    q,
     (snapshot) => {
       const poles: PoleData[] = [];
       snapshot.forEach((d) => {
@@ -280,7 +299,7 @@ export function subscribeToPoles(
       if (!snapshot.metadata.fromCache) {
         markCloudSyncSuccess();
       }
-      onUpdate(poles, { fromCache: snapshot.metadata.fromCache });
+      onUpdate(poles, { fromCache: snapshot.metadata.fromCache, incremental: isIncremental });
     },
     (error) => {
       markCloudSyncFailure(error);
@@ -295,12 +314,19 @@ export function subscribeToPoles(
 }
 
 export function subscribeToSpans(
-  onUpdate: (spans: CableSpan[], meta?: { fromCache: boolean }) => void,
-  onError?: (err: any) => void
+  onUpdate: (spans: CableSpan[], meta?: SubscriptionMeta) => void,
+  onError?: (err: any) => void,
+  options?: IncrementalSubscriptionOptions
 ) {
   const path = 'spans';
+  const isIncremental = Boolean(options?.sinceUpdatedAt);
+  const maxDocs = options?.maxDocs ?? 1500;
+  const q = isIncremental
+    ? query(collection(db, path), where('updatedAt', '>=', options!.sinceUpdatedAt!), limit(maxDocs))
+    : query(collection(db, path), limit(maxDocs));
+
   return onSnapshot(
-    collection(db, path),
+    q,
     (snapshot) => {
       const spans: CableSpan[] = [];
       snapshot.forEach((d) => {
@@ -309,7 +335,7 @@ export function subscribeToSpans(
       if (!snapshot.metadata.fromCache) {
         markCloudSyncSuccess();
       }
-      onUpdate(spans, { fromCache: snapshot.metadata.fromCache });
+      onUpdate(spans, { fromCache: snapshot.metadata.fromCache, incremental: isIncremental });
     },
     (error) => {
       markCloudSyncFailure(error);
@@ -324,12 +350,14 @@ export function subscribeToSpans(
 }
 
 export function subscribeToSpks(
-  onUpdate: (spks: MaintenanceWorkOrder[], meta?: { fromCache: boolean }) => void,
-  onError?: (err: any) => void
+  onUpdate: (spks: MaintenanceWorkOrder[], meta?: SubscriptionMeta) => void,
+  onError?: (err: any) => void,
+  options?: { maxDocs?: number }
 ) {
   const path = 'spks';
+  const q = query(collection(db, path), limit(options?.maxDocs ?? 400));
   return onSnapshot(
-    collection(db, path),
+    q,
     (snapshot) => {
       const spks: MaintenanceWorkOrder[] = [];
       snapshot.forEach((d) => {
@@ -357,8 +385,9 @@ export function subscribeToUsers(
   onError?: (err: any) => void
 ) {
   const path = 'users';
+  const q = query(collection(db, path), limit(300));
   return onSnapshot(
-    collection(db, path),
+    q,
     (snapshot) => {
       const users: UserAccount[] = [];
       snapshot.forEach((d) => {
@@ -382,12 +411,19 @@ export function subscribeToUsers(
 }
 
 export function subscribeToRowTrees(
-  onUpdate: (trees: RowTreeInspection[], meta?: { fromCache: boolean }) => void,
-  onError?: (err: any) => void
+  onUpdate: (trees: RowTreeInspection[], meta?: SubscriptionMeta) => void,
+  onError?: (err: any) => void,
+  options?: IncrementalSubscriptionOptions
 ) {
   const path = 'row_trees';
+  const isIncremental = Boolean(options?.sinceUpdatedAt);
+  const maxDocs = options?.maxDocs ?? (isIncremental ? 800 : 1000);
+  const q = isIncremental
+    ? query(collection(db, path), where('updatedAt', '>=', options!.sinceUpdatedAt!), limit(maxDocs))
+    : query(collection(db, path), limit(maxDocs));
+
   return onSnapshot(
-    collection(db, path),
+    q,
     (snapshot) => {
       const trees: RowTreeInspection[] = [];
       snapshot.forEach((d) => {
@@ -397,7 +433,7 @@ export function subscribeToRowTrees(
       if (!snapshot.metadata.fromCache) {
         markCloudSyncSuccess();
       }
-      onUpdate(trees, { fromCache: snapshot.metadata.fromCache });
+      onUpdate(trees, { fromCache: snapshot.metadata.fromCache, incremental: isIncremental });
     },
     (error) => {
       markCloudSyncFailure(error);
@@ -412,7 +448,7 @@ export function subscribeToRowTrees(
 }
 
 export function subscribeToAppState(
-  onUpdate: (state: AppSyncState | null, meta?: { fromCache: boolean }) => void,
+  onUpdate: (state: AppSyncState | null, meta?: SubscriptionMeta) => void,
   onError?: (err: any) => void
 ) {
   const path = 'app_state/global';
@@ -441,12 +477,14 @@ export function subscribeToAppState(
 }
 
 export function subscribeToKmzUploadHistory(
-  onUpdate: (records: KmzUploadHistoryRecord[], meta?: { fromCache: boolean }) => void,
-  onError?: (err: any) => void
+  onUpdate: (records: KmzUploadHistoryRecord[], meta?: SubscriptionMeta) => void,
+  onError?: (err: any) => void,
+  options?: { maxDocs?: number }
 ) {
   const path = 'kmz_upload_history';
+  const q = query(collection(db, path), limit(options?.maxDocs ?? 300));
   return onSnapshot(
-    collection(db, path),
+    q,
     (snapshot) => {
       const records: KmzUploadHistoryRecord[] = [];
       snapshot.forEach((d) => {
@@ -487,7 +525,8 @@ function clampCoord(val: number, min: number, max: number, fallback: number): nu
 }
 
 /**
- * Recursively remove undefined values from objects/arrays so Firestore doesn't reject them.
+ * Recursively remove undefined and null properties from objects/arrays so Firestore
+ * never stores explicit null values on optional fields or trips strict type rules.
  */
 export function sanitizeForFirestore<T>(data: T): T {
   if (data === null || data === undefined) {
@@ -495,13 +534,13 @@ export function sanitizeForFirestore<T>(data: T): T {
   }
   if (Array.isArray(data)) {
     return data
-      .filter((item) => item !== undefined)
+      .filter((item) => item !== undefined && item !== null)
       .map((item) => sanitizeForFirestore(item)) as any;
   }
   if (typeof data === 'object') {
     const cleaned: Record<string, any> = {};
     for (const [key, val] of Object.entries(data)) {
-      if (val !== undefined) {
+      if (val !== undefined && val !== null) {
         cleaned[key] = sanitizeForFirestore(val);
       }
     }
@@ -1228,6 +1267,28 @@ export async function saveMasterSnapshotChunksToCloud(
       spansChunkCount: spanChunks.length
     };
   }
+}
+
+/**
+ * Uploads compact Master Data chunks first and then atomically publishes app_state/global
+ * with exact masterPolesChunkCount & masterSpansChunkCount so all devices pull in minimal reads.
+ */
+export async function publishMasterSnapshotToCloud(
+  masterSnapshot: { version: string; poles: PoleData[]; spans: CableSpan[] },
+  appState: Partial<AppSyncState>
+): Promise<{ version: string; polesChunkCount: number; spansChunkCount: number }> {
+  const result = await saveMasterSnapshotChunksToCloud(
+    masterSnapshot.version,
+    masterSnapshot.poles,
+    masterSnapshot.spans
+  );
+  await saveAppStateToCloud({
+    ...appState,
+    masterVersion: result.version,
+    masterPolesChunkCount: result.polesChunkCount,
+    masterSpansChunkCount: result.spansChunkCount
+  });
+  return result;
 }
 
 export async function loadMasterSnapshotChunksFromCloud(

@@ -171,8 +171,8 @@ function getTreeAfterPhotos(tree: RowTreeInspection): string[] {
   return tree.evidenSesudah ? [tree.evidenSesudah] : [];
 }
 
-// Compress image to max 760px JPEG (~45-75KB Base64) so up to 10 photos (5 before + 5 after) fit safely in Firestore 1MB limit
-function compressTreeEvidenceImage(file: File, maxDim = 760, quality = 0.65): Promise<string> {
+// Compress image to max 600px JPEG (~25-48KB Base64) to minimize Firestore 4 KiB read-unit usage across devices
+function compressTreeEvidenceImage(file: File, maxDim = 600, quality = 0.56): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = reject;
@@ -202,11 +202,11 @@ function compressTreeEvidenceImage(file: File, maxDim = 760, quality = 0.65): Pr
         };
 
         let output = renderAt(maxDim, quality);
-        if (output.length > 78000) {
-          output = renderAt(maxDim, 0.5);
+        if (output.length > 48000) {
+          output = renderAt(maxDim, 0.45);
         }
-        if (output.length > 78000) {
-          output = renderAt(580, 0.45);
+        if (output.length > 48000) {
+          output = renderAt(480, 0.4);
         }
         resolve(output);
       };

@@ -5,14 +5,12 @@ interface OfflineIndicatorProps {
   pendingSyncCount?: number;
   isFlushing?: boolean;
   quotaExceeded?: boolean;
-  onSyncNow?: () => void;
 }
 
 export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   pendingSyncCount = 0,
   isFlushing = false,
-  quotaExceeded = false,
-  onSyncNow
+  quotaExceeded = false
 }) => {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -56,7 +54,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
 
   if (pendingSyncCount > 0) {
     return (
-      <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-slate-900/95 backdrop-blur-md text-amber-200 text-xs px-3.5 py-1.5 rounded-full shadow-lg border border-amber-400/50">
+      <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-slate-900/95 backdrop-blur-md text-amber-200 text-xs px-3.5 py-1.5 rounded-full shadow-lg border border-amber-400/50 pointer-events-none">
         {quotaExceeded ? (
           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
         ) : (
@@ -64,20 +62,11 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         )}
         <span className="font-semibold">
           {quotaExceeded
-            ? `${pendingSyncCount} perubahan tertunda (batas kuota harian cloud)`
+            ? `${pendingSyncCount} perubahan tersimpan lokal — sinkron otomatis saat kuota cloud reset`
             : isFlushing
-              ? `Menyinkronkan ${pendingSyncCount} perubahan ke Cloud...`
-              : `${pendingSyncCount} perubahan belum terkirim ke Cloud`}
+              ? `Menyinkronkan ${pendingSyncCount} perubahan secara otomatis...`
+              : `${pendingSyncCount} perubahan tersimpan — menyinkronkan otomatis ke semua perangkat`}
         </span>
-        {onSyncNow && !isFlushing && (
-          <button
-            type="button"
-            onClick={onSyncNow}
-            className="ml-1 px-2 py-0.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[10px] cursor-pointer transition-colors"
-          >
-            Kirim Ulang
-          </button>
-        )}
       </div>
     );
   }

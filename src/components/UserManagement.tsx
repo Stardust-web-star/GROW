@@ -119,9 +119,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
             (u) => u.userId.trim().toLowerCase() === 'petugasrow'
           );
           if (hasPetugasRow) {
-            try {
-              localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
-            } catch {}
+            safeLocalSet(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
           } else {
             const petugasRowPreset = INITIAL_USERS.find(
               (u) => u.userId.toLowerCase() === 'petugasrow'

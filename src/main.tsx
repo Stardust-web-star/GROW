@@ -4,6 +4,18 @@ import App from './App.tsx';
 import { ThemeProvider } from './context/ThemeContext';
 import './index.css';
 
+if (typeof Promise !== 'undefined' && typeof (Promise as any).allSettled !== 'function') {
+  (Promise as any).allSettled = (promises: Iterable<Promise<unknown>>) =>
+    Promise.all(
+      Array.from(promises).map((p) =>
+        Promise.resolve(p).then(
+          (value) => ({ status: 'fulfilled' as const, value }),
+          (reason) => ({ status: 'rejected' as const, reason })
+        )
+      )
+    );
+}
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   try {
     registerSW({

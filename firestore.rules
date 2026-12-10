@@ -33,19 +33,19 @@ service cloud.firestore {
              data.feeder is string && data.feeder.size() <= 128 &&
              data.lat is number && data.lat >= -90.0 && data.lat <= 90.0 &&
              data.lng is number && data.lng >= -180.0 && data.lng <= 180.0 &&
-             (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 256)) &&
-             (!('material' in data) || (data.material is string && data.material.size() <= 32)) &&
-             (!('heightMeters' in data) || (data.heightMeters is number)) &&
-             (!('installationYear' in data) || (data.installationYear is number)) &&
-             (!('physicalCondition' in data) || (data.physicalCondition is string && data.physicalCondition.size() <= 64)) &&
-             (!('clearanceDistanceMeters' in data) || (data.clearanceDistanceMeters is number)) &&
-             (!('clearanceStatus' in data) || (data.clearanceStatus is string && data.clearanceStatus.size() <= 128)) &&
-             (!('clearanceObject' in data) || (data.clearanceObject is string && data.clearanceObject.size() <= 128)) &&
-             (!('spkStatus' in data) || (data.spkStatus is string && data.spkStatus.size() <= 64)) &&
-             (!('notes' in data) || (data.notes is string && data.notes.size() <= 2048)) &&
-             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000)) &&
+             (!('locationName' in data) || data.locationName == null || (data.locationName is string && data.locationName.size() <= 256)) &&
+             (!('material' in data) || data.material == null || (data.material is string && data.material.size() <= 32)) &&
+             (!('heightMeters' in data) || data.heightMeters == null || (data.heightMeters is number)) &&
+             (!('installationYear' in data) || data.installationYear == null || (data.installationYear is number)) &&
+             (!('physicalCondition' in data) || data.physicalCondition == null || (data.physicalCondition is string && data.physicalCondition.size() <= 64)) &&
+             (!('clearanceDistanceMeters' in data) || data.clearanceDistanceMeters == null || (data.clearanceDistanceMeters is number)) &&
+             (!('clearanceStatus' in data) || data.clearanceStatus == null || (data.clearanceStatus is string && data.clearanceStatus.size() <= 128)) &&
+             (!('clearanceObject' in data) || data.clearanceObject == null || (data.clearanceObject is string && data.clearanceObject.size() <= 128)) &&
+             (!('spkStatus' in data) || data.spkStatus == null || (data.spkStatus is string && data.spkStatus.size() <= 64)) &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2048)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500000)) &&
              (!('photos' in data) || data.photos == null || (data.photos is list && data.photos.size() <= 5 && (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 160000)))) &&
-             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     match /poles/{poleId} {
@@ -60,18 +60,18 @@ service cloud.firestore {
       return data.id is string && data.id.size() <= 128 &&
              data.fromPoleId is string && data.fromPoleId.size() <= 128 &&
              data.toPoleId is string && data.toPoleId.size() <= 128 &&
-             (!('feeder' in data) || (data.feeder is string && data.feeder.size() <= 128)) &&
-             (!('conductorType' in data) || (data.conductorType is string && data.conductorType.size() <= 128)) &&
-             (!('lengthMeters' in data) || (data.lengthMeters is number)) &&
-             (!('clearanceMeters' in data) || (data.clearanceMeters is number)) &&
-             (!('treeDistanceMeters' in data) || (data.treeDistanceMeters is number)) &&
-             (!('buildingDistanceMeters' in data) || (data.buildingDistanceMeters is number)) &&
-             (!('hasViolation' in data) || (data.hasViolation is bool)) &&
-             (!('violationType' in data) || (data.violationType is string && data.violationType.size() <= 128)) &&
-             (!('cableCondition' in data) || (data.cableCondition is string && data.cableCondition.size() <= 128)) &&
-             (!('notes' in data) || (data.notes is string && data.notes.size() <= 2048)) &&
-             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000)) &&
-             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+             (!('feeder' in data) || data.feeder == null || (data.feeder is string && data.feeder.size() <= 128)) &&
+             (!('conductorType' in data) || data.conductorType == null || (data.conductorType is string && data.conductorType.size() <= 128)) &&
+             (!('lengthMeters' in data) || data.lengthMeters == null || (data.lengthMeters is number)) &&
+             (!('clearanceMeters' in data) || data.clearanceMeters == null || (data.clearanceMeters is number)) &&
+             (!('treeDistanceMeters' in data) || data.treeDistanceMeters == null || (data.treeDistanceMeters is number)) &&
+             (!('buildingDistanceMeters' in data) || data.buildingDistanceMeters == null || (data.buildingDistanceMeters is number)) &&
+             (!('hasViolation' in data) || data.hasViolation == null || (data.hasViolation is bool)) &&
+             (!('violationType' in data) || data.violationType == null || (data.violationType is string && data.violationType.size() <= 128)) &&
+             (!('cableCondition' in data) || data.cableCondition == null || (data.cableCondition is string && data.cableCondition.size() <= 128)) &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2048)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500000)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     match /spans/{spanId} {
@@ -87,12 +87,12 @@ service cloud.firestore {
              data.spkNumber is string && data.spkNumber.size() <= 128 &&
              data.poleId is string && data.poleId.size() <= 128 &&
              data.status is string && data.status.size() <= 64 &&
-             (!('issueType' in data) || (data.issueType is string && data.issueType.size() <= 128)) &&
-             (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 256)) &&
-             (!('priority' in data) || (data.priority is string && data.priority.size() <= 64)) &&
-             (!('assignedTeam' in data) || (data.assignedTeam is string && data.assignedTeam.size() <= 128)) &&
-             (!('aiRecommendation' in data) || (data.aiRecommendation is string && data.aiRecommendation.size() <= 2048)) &&
-             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+             (!('issueType' in data) || data.issueType == null || (data.issueType is string && data.issueType.size() <= 128)) &&
+             (!('locationName' in data) || data.locationName == null || (data.locationName is string && data.locationName.size() <= 256)) &&
+             (!('priority' in data) || data.priority == null || (data.priority is string && data.priority.size() <= 64)) &&
+             (!('assignedTeam' in data) || data.assignedTeam == null || (data.assignedTeam is string && data.assignedTeam.size() <= 128)) &&
+             (!('aiRecommendation' in data) || data.aiRecommendation == null || (data.aiRecommendation is string && data.aiRecommendation.size() <= 2048)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     match /spks/{spkId} {
@@ -109,9 +109,9 @@ service cloud.firestore {
              data.name is string && data.name.size() <= 128 &&
              data.role is string && data.role.size() <= 64 &&
              data.status is string && data.status.size() <= 32 &&
-             (!('unit' in data) || (data.unit is string && data.unit.size() <= 128)) &&
-             (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
-             (!('password' in data) || (data.password is string && data.password.size() <= 128));
+             (!('unit' in data) || data.unit == null || (data.unit is string && data.unit.size() <= 128)) &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 128)) &&
+             (!('password' in data) || data.password == null || (data.password is string && data.password.size() <= 128));
     }
 
     match /users/{userId} {

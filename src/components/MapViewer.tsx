@@ -9,6 +9,7 @@ import { GeometricBlueHeaderBg } from './GeometricBlueHeaderBg';
 import { GisPlnLogo } from './GisPlnLogo';
 import { GeoLocationPermissionModal } from './GeoLocationPermissionModal';
 import { PoleConstructionIcon } from './RowTreeInspectionManager';
+import { safeLocalSet } from '../lib/safeStorage';
 
 // Helper to compress and convert photo to Base64 (max 1200px width/height, ~150-250KB)
 const compressImageFile = (file: File, maxDim = 1200, quality = 0.82): Promise<string> => {
@@ -2205,9 +2206,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
         setGpsStatus('locked');
         setGpsErrorMessage(null);
 
-        try {
-          localStorage.setItem('pln_geo_permission', 'granted');
-        } catch {}
+        safeLocalSet('pln_geo_permission', 'granted');
 
         // Center map on first GPS acquisition or follow user smoothly
         if (!hasCentered && mapInstanceRef.current) {

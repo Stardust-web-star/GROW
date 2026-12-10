@@ -121,3 +121,30 @@ export async function safeCopyText(text: string): Promise<boolean> {
     return false;
   }
 }
+
+export type SettledResult<T> =
+  | { status: 'fulfilled'; value: T }
+  | { status: 'rejected'; reason: unknown };
+
+/**
+ * Legacy-compatible Promise.allSettled alternative (safe on Safari < 13 & older Android WebViews).
+ */
+export function settleAll<T extends readonly unknown[] | []>(
+  promises: T
+): Promise<{ -readonly [P in keyof T]: SettledResult<Awaited<T[P]>> }>;
+export function settleAll<T>(
+  promises: Iterable<T | PromiseLike<T>>
+): Promise<Array<SettledResult<Awaited<T>>>>;
+export function settleAll(
+  promises: Iterable<unknown>
+): Promise<Array<SettledResult<unknown>>> {
+  return Promise.all(
+    Array.from(promises).map((p) =>
+      Promise.resolve(p).then(
+        (value): SettledResult<unknown> => ({ status: 'fulfilled', value }),
+        (reason): SettledResult<unknown> => ({ status: 'rejected', reason })
+      )
+    )
+  );
+}
+
