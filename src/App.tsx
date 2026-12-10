@@ -31,7 +31,10 @@ import {
   getSyncDiagnostics,
   getPendingOutboxIds,
   executeWithOutbox,
+  flushCloudOutbox,
   loadMasterSnapshotChunksFromCloud,
+  countCollectionInCloud,
+  fetchAllRowTreesFromCloud,
   ensureAllGreenBaselineInCloud,
   testConnection,
   mergePolesWithCloud,
@@ -261,6 +264,7 @@ export default function App() {
   const MASTER_CLEARED_STORAGE_KEY = 'grow_master_cleared_cache';
   const MASTER_CLEARED_AT_STORAGE_KEY = 'grow_master_cleared_at_cache';
   const MASTER_UPDATED_AT_STORAGE_KEY = 'grow_master_updated_at_cache';
+  const MASTER_DATASET_REPLACED_AT_STORAGE_KEY = 'grow_master_dataset_replaced_at_cache';
   const DELETED_HISTORY_IDS_STORAGE_KEY = 'grow_deleted_history_ids_cache';
   const DELETED_ROW_TREES_STORAGE_KEY = 'grow_deleted_row_tree_ids_cache';
   const HISTORY_LINKED_ITEMS_STORAGE_KEY = 'grow_history_linked_items_cache';
@@ -291,6 +295,7 @@ export default function App() {
     masterMode?: 'default' | 'custom' | 'cleared';
     masterVersion?: string;
     updatedAt: string;
+    datasetReplacedAt?: string;
   };
 
   const readJsonCache = <T,>(key: string, fallback: T): T => {
@@ -512,6 +517,10 @@ export default function App() {
     return safeLocalGet(MASTER_UPDATED_AT_STORAGE_KEY) || '';
   }, []);
 
+  const initialMasterDatasetReplacedAt = useMemo(() => {
+    return safeLocalGet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY) || '';
+  }, []);
+
   // Synchronization refs hydrated from localStorage so edits/deletes survive refresh & logout even offline/over quota
   const initialLocalPoles = useMemo(() => {
     const list = readJsonCache<PoleData[]>(LOCAL_POLES_STORAGE_KEY, []);
@@ -559,14 +568,18 @@ export default function App() {
   const masterModeRef = useRef<'default' | 'custom' | 'cleared'>(initialMasterMode);
   const loadedMasterVersionRef = useRef<string>(initialMasterVersion);
   const fetchingMasterVersionRef = useRef<string>('');
+  const autoHealedMasterRef = useRef<boolean>(false);
   const masterClearedAtRef = useRef<string>(initialMasterClearedAt);
   const masterUpdatedAtRef = useRef<string>(initialMasterUpdatedAt);
+  const masterDatasetReplacedAtRef = useRef<string>(initialMasterDatasetReplacedAt);
   const masterNameRef = useRef<string>(initialMasterName);
   const masterNotesRef = useRef<string>(initialMasterNotes);
   const serverMasterLoadedRef = useRef<boolean>(false);
   const cloudAppStateLoadedRef = useRef<boolean>(false);
   const cloudSpksLoadedRef = useRef<boolean>(false);
   const rowTreesSyncCursorRef = useRef<string | null>(safeLocalGet(ROW_TREES_SYNC_CURSOR_KEY));
+  const lastRowTreesTokenRef = useRef<string>('');
+  const rowTreesReconcilingRef = useRef<boolean>(false);
   const [idbHydrated, setIdbHydrated] = useState<boolean>(false);
   const isAuthenticated = Boolean(currentUser);
 
@@ -887,10 +900,10 @@ export default function App() {
         return uMs > clearedMs;
       });
     }
-    if (masterModeRef.current === 'custom' && masterUpdatedAtRef.current) {
-      const masterMs = safeParseTimestampMs(masterUpdatedAtRef.current);
-      if (masterMs > 0) {
-        return combined.filter((p) => safeParseTimestampMs(p.updatedAt) >= masterMs);
+    if (masterModeRef.current === 'custom' && masterDatasetReplacedAtRef.current) {
+      const replacedMs = safeParseTimestampMs(masterDatasetReplacedAtRef.current);
+      if (replacedMs > 0) {
+        return combined.filter((p) => safeParseTimestampMs(p.updatedAt) >= replacedMs);
       }
     }
     return combined;
@@ -905,10 +918,10 @@ export default function App() {
         const uMs = safeParseTimestampMs(s.updatedAt);
         return uMs > clearedMs;
       });
-    } else if (masterModeRef.current === 'custom' && masterUpdatedAtRef.current) {
-      const masterMs = safeParseTimestampMs(masterUpdatedAtRef.current);
-      if (masterMs > 0) {
-        combined = combined.filter((s) => safeParseTimestampMs(s.updatedAt) >= masterMs);
+    } else if (masterModeRef.current === 'custom' && masterDatasetReplacedAtRef.current) {
+      const replacedMs = safeParseTimestampMs(masterDatasetReplacedAtRef.current);
+      if (replacedMs > 0) {
+        combined = combined.filter((s) => safeParseTimestampMs(s.updatedAt) >= replacedMs);
       }
     }
     return combined.sort((a, b) => (a.updatedAt || '').localeCompare(b.updatedAt || ''));
@@ -930,12 +943,13 @@ export default function App() {
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         serverMasterLoadedRef.current = true;
-        // Never overwrite Cloud Firestore authoritative custom/cleared master state with local dev server data
+        // Never overwrite Cloud Firestore or local IDB custom/cleared master state with ephemeral local dev server data
         if (
-          cloudAppStateLoadedRef.current &&
-          (masterModeRef.current === 'custom' ||
-            masterModeRef.current === 'cleared' ||
-            Boolean(loadedMasterVersionRef.current))
+          masterModeRef.current === 'custom' ||
+          masterModeRef.current === 'cleared' ||
+          masterClearedRef.current ||
+          Boolean(loadedMasterVersionRef.current) ||
+          cloudAppStateLoadedRef.current
         ) {
           return;
         }
@@ -1065,19 +1079,7 @@ export default function App() {
 
     const hydrateFromIndexedDb = async () => {
       try {
-        const [
-          idbDeletedTrees,
-          idbDeletedHistory,
-          idbDeletedPoles,
-          idbDeletedSpans,
-          idbLinkedItems,
-          idbTrees,
-          idbRowTreesCursor,
-          idbLocalPoles,
-          idbLocalSpans,
-          idbMasterSnapshot,
-          idbHistory
-        ] = await Promise.all([
+        const idbBatch = Promise.all([
           idbGet<string[]>(DELETED_ROW_TREES_STORAGE_KEY),
           idbGet<string[]>(DELETED_HISTORY_IDS_STORAGE_KEY),
           idbGet<string[]>(DELETED_POLES_STORAGE_KEY),
@@ -1090,7 +1092,27 @@ export default function App() {
           idbGet<MasterSnapshotRecord>(MASTER_SNAPSHOT_STORAGE_KEY),
           idbGet<KmzUploadHistoryRecord[]>(KMZ_HISTORY_STORAGE_KEY)
         ]);
-        if (cancelled) return;
+
+        // Hard 1500ms deadline so hung WebKit/Android WebView IndexedDB never blocks cloud sync
+        const results = await Promise.race([
+          idbBatch,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
+        ]);
+        if (cancelled || !results) return;
+
+        const [
+          idbDeletedTrees,
+          idbDeletedHistory,
+          idbDeletedPoles,
+          idbDeletedSpans,
+          idbLinkedItems,
+          idbTrees,
+          idbRowTreesCursor,
+          idbLocalPoles,
+          idbLocalSpans,
+          idbMasterSnapshot,
+          idbHistory
+        ] = results;
 
         if (typeof idbRowTreesCursor === 'string' && idbRowTreesCursor) {
           rowTreesSyncCursorRef.current = idbRowTreesCursor;
@@ -1177,6 +1199,10 @@ export default function App() {
               masterUpdatedAtRef.current = idbMasterSnapshot.updatedAt;
               safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, idbMasterSnapshot.updatedAt);
             }
+            if (idbMasterSnapshot.datasetReplacedAt) {
+              masterDatasetReplacedAtRef.current = idbMasterSnapshot.datasetReplacedAt;
+              safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, idbMasterSnapshot.datasetReplacedAt);
+            }
             basePolesRef.current = idbMasterSnapshot.poles;
             baseSpansRef.current = Array.isArray(idbMasterSnapshot.spans)
               ? idbMasterSnapshot.spans
@@ -1246,12 +1272,13 @@ export default function App() {
     };
   }, []);
 
-  // 2. Auth-Gated Real-Time Automatic Cloud Synchronization (bounded + incremental delta cursors)
+  // 2. Auth-Gated Real-Time Automatic Cloud Synchronization (clock-skew safe & auto-healing)
   useEffect(() => {
     if (!isAuthenticated || !idbHydrated) return;
     let cancelled = false;
 
     void testConnection();
+    void flushCloudOutbox(true);
     ensureAllGreenBaselineInCloud().catch((err) => {
       console.warn('[Baseline] Skip/retry:', err);
     });
@@ -1261,22 +1288,76 @@ export default function App() {
     fetchKmzHistory();
 
     const rowTreeCursorMs = safeParseTimestampMs(rowTreesSyncCursorRef.current);
+    const cappedRowTreeCursorMs = rowTreeCursorMs > 0 ? Math.min(rowTreeCursorMs, Date.now()) : 0;
     const rowTreesSinceCursor =
-      rowTreesRef.current.length > 0 && rowTreeCursorMs > 0
-        ? new Date(Math.max(0, rowTreeCursorMs - 2 * 60 * 60 * 1000)).toISOString()
+      rowTreesRef.current.length > 0 && cappedRowTreeCursorMs > 0
+        ? new Date(Math.max(0, cappedRowTreeCursorMs - 24 * 60 * 60 * 1000)).toISOString()
         : null;
 
-    const masterUpdatedMs = safeParseTimestampMs(masterUpdatedAtRef.current);
+    const masterReplacedMs = safeParseTimestampMs(
+      masterDatasetReplacedAtRef.current || masterUpdatedAtRef.current
+    );
+    const cappedMasterReplacedMs = masterReplacedMs > 0 ? Math.min(masterReplacedMs, Date.now()) : 0;
     const masterDeltaCursor =
       (masterModeRef.current === 'custom' || masterModeRef.current === 'cleared') &&
-      masterUpdatedMs > 0 &&
+      cappedMasterReplacedMs > 0 &&
       (basePolesRef.current.length > 0 || masterClearedRef.current)
-        ? new Date(Math.max(0, masterUpdatedMs - 60 * 60 * 1000)).toISOString()
+        ? new Date(Math.max(0, cappedMasterReplacedMs - 24 * 60 * 60 * 1000)).toISOString()
         : null;
+
+    const reconcileRowTreesFromCloud = async () => {
+      if (cancelled || rowTreesReconcilingRef.current) return;
+      rowTreesReconcilingRef.current = true;
+      try {
+        const allCloudTrees = await fetchAllRowTreesFromCloud();
+        if (cancelled || !allCloudTrees) return;
+        const pendingIds = getPendingOutboxIds();
+        const pendingLocal = rowTreesRef.current.filter(
+          (t) => Boolean(t?.id && pendingIds.rowTreeSaveIds.has(t.id))
+        );
+        const reconciled = mergeRowTreesLists(
+          pendingLocal,
+          allCloudTrees,
+          deletedRowTreeIdsRef.current
+        );
+        rowTreesRef.current = reconciled;
+        setRowTrees(reconciled);
+        void persistCache(ROW_TREES_STORAGE_KEY, reconciled);
+
+        let latestMs = 0;
+        let latestIso = '';
+        for (const t of reconciled) {
+          const ts = t.updatedAt || t.createdAt;
+          const ms = safeParseTimestampMs(ts);
+          if (ts && ms <= Date.now() + 60_000 && ms > latestMs) {
+            latestMs = ms;
+            latestIso = ts;
+          }
+        }
+        if (latestIso) {
+          rowTreesSyncCursorRef.current = latestIso;
+          safeLocalSet(ROW_TREES_SYNC_CURSOR_KEY, latestIso);
+          void idbSet(ROW_TREES_SYNC_CURSOR_KEY, latestIso);
+        }
+      } finally {
+        rowTreesReconcilingRef.current = false;
+      }
+    };
+
+    // Detect missed ROW trees due to device clock skew using 1 lightweight server aggregation check
+    if (rowTreesSinceCursor) {
+      void countCollectionInCloud('row_trees').then((cloudCount) => {
+        if (cancelled || cloudCount === null) return;
+        const knownIdsCount = rowTreesRef.current.length + deletedRowTreeIdsRef.current.size;
+        if (cloudCount > knownIdsCount || (cloudCount > 0 && rowTreesRef.current.length === 0)) {
+          void reconcileRowTreesFromCloud();
+        }
+      });
+    }
 
     // 1. Subscribe to App State (deletion ledger, master snapshot pointer & global settings)
     const unsubAppState = subscribeToAppState(
-      (appState) => {
+      (appState, meta) => {
         if (!appState) return;
         cloudAppStateLoadedRef.current = true;
         setSystemMeta(appState);
@@ -1286,6 +1367,25 @@ export default function App() {
         }
 
         const pendingIds = getPendingOutboxIds();
+
+        // If another device updated Form Peta Pohon and this incremental listener might be behind due to clock skew, reconcile automatically
+        const nextRowTreesToken = `${appState.rowTreesUpdatedAt || ''}|${appState.rowTreesCount ?? ''}`;
+        if (
+          !meta?.fromCache &&
+          rowTreesSinceCursor &&
+          appState.rowTreesUpdatedAt &&
+          lastRowTreesTokenRef.current !== nextRowTreesToken
+        ) {
+          const prevToken = lastRowTreesTokenRef.current;
+          lastRowTreesTokenRef.current = nextRowTreesToken;
+          if (
+            prevToken !== '' ||
+            (typeof appState.rowTreesCount === 'number' &&
+              appState.rowTreesCount > rowTreesRef.current.length)
+          ) {
+            void reconcileRowTreesFromCloud();
+          }
+        }
 
         // Deleted Poles ledger
         const cloudDeletedPoles = Array.isArray(appState.deletedPoleIds)
@@ -1380,6 +1480,64 @@ export default function App() {
           }
         }
 
+        // Auto-heal: if this device holds an uploaded custom Master Data locally whose chunks never reached Cloud Firestore, publish them automatically
+        const hasLocalCustomDataset =
+          !masterClearedRef.current &&
+          basePolesRef.current.length > 0 &&
+          (masterModeRef.current === 'custom' ||
+            basePolesRef.current.length !== INITIAL_POLES.length ||
+            (Boolean(masterNameRef.current) && masterNameRef.current !== DEFAULT_MASTER_NAME));
+        const cloudMissingMasterChunks =
+          !appState.masterVersion || !(appState.masterPolesChunkCount && appState.masterPolesChunkCount > 0);
+        if (
+          !meta?.fromCache &&
+          !autoHealedMasterRef.current &&
+          hasLocalCustomDataset &&
+          appState.masterMode !== 'cleared' &&
+          appState.masterCleared !== true &&
+          cloudMissingMasterChunks
+        ) {
+          autoHealedMasterRef.current = true;
+          const healVersion = loadedMasterVersionRef.current || `mv_heal_${Date.now()}`;
+          const healNowIso = new Date().toISOString();
+          masterModeRef.current = 'custom';
+          loadedMasterVersionRef.current = healVersion;
+          safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
+          safeLocalSet(MASTER_VERSION_STORAGE_KEY, healVersion);
+          const mergedHealPoles = mergePoleLists(
+            basePolesRef.current,
+            getCombinedPolesOverlay(),
+            deletedPoleIdsRef.current
+          );
+          const mergedHealSpans = mergeSpansWithCloud(
+            baseSpansRef.current,
+            getCombinedSpansOverlay(),
+            deletedSpanIdsRef.current
+          );
+          void executeWithOutbox({
+            key: 'publishMasterSnapshot',
+            type: 'publishMasterSnapshot',
+            payload: {
+              masterSnapshot: {
+                version: healVersion,
+                poles: mergedHealPoles,
+                spans: mergedHealSpans
+              },
+              appState: {
+                masterMode: 'custom',
+                masterCleared: false,
+                masterClearedAt: '',
+                masterUpdatedAt: masterUpdatedAtRef.current || healNowIso,
+                masterDatasetReplacedAt:
+                  masterDatasetReplacedAtRef.current || masterUpdatedAtRef.current || healNowIso,
+                masterName: masterNameRef.current || DEFAULT_MASTER_NAME,
+                masterNotes: masterNotesRef.current,
+                lastAction: `Sinkronisasi Otomatis Master Data (${mergedHealPoles.length} tiang)`
+              }
+            }
+          });
+        }
+
         // Cross-device Master Data reconciliation (name, notes, cleared state, default restore, custom KMZ chunks)
         const cloudMasterUpdatedMs = safeParseTimestampMs(appState.masterUpdatedAt || appState.lastUpdated);
         const localMasterUpdatedMs = safeParseTimestampMs(masterUpdatedAtRef.current);
@@ -1389,8 +1547,21 @@ export default function App() {
           appState.masterName !== undefined ||
           appState.masterNotes !== undefined ||
           appState.masterVersion !== undefined;
+        const needsChunkRecovery =
+          appState.masterMode === 'custom' &&
+          Boolean(appState.masterVersion) &&
+          appState.masterVersion !== loadedMasterVersionRef.current;
 
-        if (hasCloudMasterMeta && (cloudMasterUpdatedMs >= localMasterUpdatedMs || !localMasterUpdatedMs)) {
+        if (
+          hasCloudMasterMeta &&
+          (cloudMasterUpdatedMs >= localMasterUpdatedMs ||
+            !localMasterUpdatedMs ||
+            needsChunkRecovery ||
+            (!meta?.fromCache &&
+              !pendingIds.hasAppState &&
+              (appState.masterName !== masterNameRef.current ||
+                appState.masterNotes !== masterNotesRef.current)))
+        ) {
           const isCloudCleared =
             appState.masterMode === 'cleared' ||
             appState.masterCleared === true ||
@@ -1404,6 +1575,7 @@ export default function App() {
             loadedMasterVersionRef.current = '';
             masterUpdatedAtRef.current = resolvedUpdatedAt;
             masterClearedAtRef.current = appState.masterClearedAt || resolvedUpdatedAt;
+            masterDatasetReplacedAtRef.current = appState.masterClearedAt || resolvedUpdatedAt;
             setIsMasterCleared(true);
             masterNameRef.current = '';
             setMasterName('');
@@ -1417,6 +1589,7 @@ export default function App() {
             safeLocalSet(MASTER_MODE_STORAGE_KEY, 'cleared');
             safeLocalSet(MASTER_VERSION_STORAGE_KEY, '');
             safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, resolvedUpdatedAt);
+            safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, masterDatasetReplacedAtRef.current);
             safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, masterClearedAtRef.current);
             safeLocalSet(MASTER_NAME_STORAGE_KEY, '');
             safeLocalSet(MASTER_NOTES_STORAGE_KEY, '');
@@ -1428,7 +1601,8 @@ export default function App() {
               masterCleared: true,
               masterMode: 'cleared',
               masterVersion: '',
-              updatedAt: resolvedUpdatedAt
+              updatedAt: resolvedUpdatedAt,
+              datasetReplacedAt: masterDatasetReplacedAtRef.current
             } satisfies MasterSnapshotRecord);
             setKmzUploadHistory((prev) => {
               const next = mergeHistoryWithActiveMaster(prev, '', true, [], [], '');
@@ -1447,6 +1621,10 @@ export default function App() {
             setIsMasterCleared(false);
             masterClearedAtRef.current = '';
             masterUpdatedAtRef.current = resolvedUpdatedAt;
+            if (appState.masterDatasetReplacedAt) {
+              masterDatasetReplacedAtRef.current = appState.masterDatasetReplacedAt;
+              safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, appState.masterDatasetReplacedAt);
+            }
             masterNameRef.current = nextName;
             setMasterName(nextName);
             masterNotesRef.current = nextNotes;
@@ -1488,7 +1666,8 @@ export default function App() {
                     masterCleared: false,
                     masterMode: 'custom',
                     masterVersion: targetVersion,
-                    updatedAt: masterUpdatedAtRef.current
+                    updatedAt: masterUpdatedAtRef.current,
+                    datasetReplacedAt: masterDatasetReplacedAtRef.current
                   } satisfies MasterSnapshotRecord);
                   setKmzUploadHistory((prev) => {
                     const next = mergeHistoryWithActiveMaster(
@@ -1521,7 +1700,8 @@ export default function App() {
                   masterCleared: false,
                   masterMode: 'default',
                   masterVersion: '',
-                  updatedAt: resolvedUpdatedAt
+                  updatedAt: resolvedUpdatedAt,
+                  datasetReplacedAt: masterDatasetReplacedAtRef.current
                 } satisfies MasterSnapshotRecord);
               }
             }
@@ -1604,7 +1784,7 @@ export default function App() {
       });
     });
 
-    // 5. Subscribe to Real-Time ROW Tree & Konstruksi Inspections (Form Peta Pohon, delta-cursor aware)
+    // 5. Subscribe to Real-Time ROW Tree & Konstruksi Inspections (Form Peta Pohon, clock-skew safe)
     const unsubRowTrees = subscribeToRowTrees(
       (cloudTrees, meta) => {
         const incoming = cloudTrees || [];
@@ -1623,19 +1803,23 @@ export default function App() {
         void persistCache(ROW_TREES_STORAGE_KEY, merged);
 
         if (!meta?.fromCache) {
-          let latestIso = new Date().toISOString();
-          let latestMs = safeParseTimestampMs(latestIso);
+          // Only advance cursor from actual server-synced doc timestamps (capped at Date.now) so local clock skew cannot skip docs
+          let latestMs = 0;
+          let latestIso = '';
+          const ceilingMs = Date.now() + 60_000;
           for (const t of merged) {
             const ts = t.updatedAt || t.createdAt;
             const ms = safeParseTimestampMs(ts);
-            if (ts && ms > latestMs) {
+            if (ts && ms <= ceilingMs && ms > latestMs) {
               latestMs = ms;
               latestIso = ts;
             }
           }
-          rowTreesSyncCursorRef.current = latestIso;
-          safeLocalSet(ROW_TREES_SYNC_CURSOR_KEY, latestIso);
-          void idbSet(ROW_TREES_SYNC_CURSOR_KEY, latestIso);
+          if (latestIso) {
+            rowTreesSyncCursorRef.current = latestIso;
+            safeLocalSet(ROW_TREES_SYNC_CURSOR_KEY, latestIso);
+            void idbSet(ROW_TREES_SYNC_CURSOR_KEY, latestIso);
+          }
         }
       },
       undefined,
@@ -1706,25 +1890,26 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
+    const appStatePayload: Partial<SystemMetaState> = {
+      rowTreesUpdatedAt: nowIso,
+      rowTreesCount: nextTrees.length
+    };
+    if (removedFromDeleted) {
+      appStatePayload.deletedRowTreeIds = Array.from(deletedRowTreeIdsRef.current);
+    }
+
     const syncTasks: Promise<unknown>[] = [
       executeWithOutbox({
         key: `tree:${stampedTree.id}`,
         type: 'saveRowTree',
         payload: stampedTree
+      }),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: appStatePayload
       })
     ];
-
-    if (removedFromDeleted) {
-      syncTasks.push(
-        executeWithOutbox({
-          key: 'appState',
-          type: 'saveAppState',
-          payload: {
-            deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current)
-          }
-        })
-      );
-    }
 
     await Promise.race([
       settleAll(syncTasks),
@@ -1761,6 +1946,8 @@ export default function App() {
           type: 'saveAppState',
           payload: {
             deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current),
+            rowTreesUpdatedAt: new Date().toISOString(),
+            rowTreesCount: nextTrees.length,
             lastAction: `Hapus titik ROW/Konstruksi (${treeId})`
           }
         })
@@ -1802,6 +1989,7 @@ export default function App() {
       setIsMasterCleared(false);
       masterClearedAtRef.current = '';
       masterUpdatedAtRef.current = nowIso;
+      masterDatasetReplacedAtRef.current = nowIso;
       masterNameRef.current = restoredName;
       setMasterName(restoredName);
       masterNotesRef.current = restoredNotes;
@@ -1812,6 +2000,7 @@ export default function App() {
       safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextVersion);
       safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, '');
       safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+      safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, nowIso);
       safeLocalSet(MASTER_NAME_STORAGE_KEY, restoredName);
       safeLocalSet(MASTER_NOTES_STORAGE_KEY, restoredNotes);
 
@@ -1828,7 +2017,8 @@ export default function App() {
         masterCleared: false,
         masterMode: nextMode,
         masterVersion: nextVersion,
-        updatedAt: nowIso
+        updatedAt: nowIso,
+        datasetReplacedAt: nowIso
       } satisfies MasterSnapshotRecord);
 
       setPoles(restoredPoles);
@@ -1910,6 +2100,7 @@ export default function App() {
             masterCleared: false,
             masterClearedAt: '',
             masterUpdatedAt: nowIso,
+            masterDatasetReplacedAt: nowIso,
             masterName: restoredName,
             masterNotes: restoredNotes,
             deletedPoleIds: [],
@@ -1939,7 +2130,27 @@ export default function App() {
     const trimmedNotes = newNotes !== undefined ? newNotes.trim() : masterNotesRef.current;
     const nowIso = new Date().toISOString();
 
+    const hasCustomLocalDataset =
+      basePolesRef.current.length > 0 &&
+      (masterModeRef.current === 'custom' ||
+        basePolesRef.current.length !== INITIAL_POLES.length ||
+        trimmedName !== DEFAULT_MASTER_NAME);
+    const cloudMissingChunks =
+      !(systemMeta?.masterPolesChunkCount && systemMeta.masterPolesChunkCount > 0) ||
+      !loadedMasterVersionRef.current;
+    const nextMode: 'default' | 'custom' = hasCustomLocalDataset
+      ? 'custom'
+      : masterModeRef.current === 'cleared'
+        ? 'default'
+        : masterModeRef.current;
+    const nextVersion =
+      hasCustomLocalDataset && cloudMissingChunks
+        ? loadedMasterVersionRef.current || `mv_${Date.now()}`
+        : loadedMasterVersionRef.current;
+
     masterClearedRef.current = false;
+    masterModeRef.current = nextMode;
+    loadedMasterVersionRef.current = nextVersion;
     setIsMasterCleared(false);
     masterUpdatedAtRef.current = nowIso;
     masterNameRef.current = trimmedName;
@@ -1948,6 +2159,8 @@ export default function App() {
     setMasterNotes(trimmedNotes);
 
     safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+    safeLocalSet(MASTER_MODE_STORAGE_KEY, nextMode);
+    safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextVersion);
     safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
     safeLocalSet(MASTER_NAME_STORAGE_KEY, trimmedName);
     safeLocalSet(MASTER_NOTES_STORAGE_KEY, trimmedNotes);
@@ -1958,9 +2171,10 @@ export default function App() {
       masterName: trimmedName,
       masterNotes: trimmedNotes,
       masterCleared: false,
-      masterMode: masterModeRef.current === 'cleared' ? 'default' : masterModeRef.current,
-      masterVersion: loadedMasterVersionRef.current,
-      updatedAt: nowIso
+      masterMode: nextMode,
+      masterVersion: nextVersion,
+      updatedAt: nowIso,
+      datasetReplacedAt: masterDatasetReplacedAtRef.current || undefined
     } satisfies MasterSnapshotRecord);
 
     const existingMasterRecord = kmzUploadHistory.find((item) => item.importMode === 'master');
@@ -1991,6 +2205,52 @@ export default function App() {
       return next;
     });
 
+    const cloudMasterTask =
+      hasCustomLocalDataset && cloudMissingChunks
+        ? executeWithOutbox({
+            key: 'publishMasterSnapshot',
+            type: 'publishMasterSnapshot',
+            payload: {
+              masterSnapshot: {
+                version: nextVersion,
+                poles: mergePoleLists(
+                  basePolesRef.current,
+                  getCombinedPolesOverlay(),
+                  deletedPoleIdsRef.current
+                ),
+                spans: mergeSpansWithCloud(
+                  baseSpansRef.current,
+                  getCombinedSpansOverlay(),
+                  deletedSpanIdsRef.current
+                )
+              },
+              appState: {
+                masterName: trimmedName,
+                masterNotes: trimmedNotes,
+                masterMode: 'custom',
+                masterCleared: false,
+                masterUpdatedAt: nowIso,
+                masterDatasetReplacedAt: masterDatasetReplacedAtRef.current || nowIso,
+                deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+                lastAction: `Perbarui Master Data (${trimmedName})`
+              }
+            }
+          })
+        : executeWithOutbox({
+            key: 'appState',
+            type: 'saveAppState',
+            payload: {
+              masterName: trimmedName,
+              masterNotes: trimmedNotes,
+              masterMode: nextMode,
+              masterVersion: nextVersion || undefined,
+              masterCleared: false,
+              masterUpdatedAt: nowIso,
+              deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+              lastAction: `Perbarui Master Data (${trimmedName})`
+            }
+          });
+
     await settleAll([
       fetch('/api/master', {
         method: 'PUT',
@@ -1998,19 +2258,7 @@ export default function App() {
         body: JSON.stringify({ masterName: trimmedName, masterNotes: trimmedNotes }),
         keepalive: true
       }).catch(() => {}),
-      executeWithOutbox({
-        key: 'appState',
-        type: 'saveAppState',
-        payload: {
-          masterName: trimmedName,
-          masterNotes: trimmedNotes,
-          masterMode: masterModeRef.current === 'cleared' ? 'default' : masterModeRef.current,
-          masterCleared: false,
-          masterUpdatedAt: nowIso,
-          deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
-          lastAction: `Perbarui Master Data (${trimmedName})`
-        }
-      }),
+      cloudMasterTask,
       executeWithOutbox({
         key: `hist:${updatedMasterRecord.id}`,
         type: 'saveKmzHistory',
@@ -2028,6 +2276,7 @@ export default function App() {
     setIsMasterCleared(true);
     masterClearedAtRef.current = nowIso;
     masterUpdatedAtRef.current = nowIso;
+    masterDatasetReplacedAtRef.current = nowIso;
     masterNameRef.current = '';
     setMasterName('');
     masterNotesRef.current = '';
@@ -2049,6 +2298,7 @@ export default function App() {
     safeLocalSet(MASTER_VERSION_STORAGE_KEY, '');
     safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, nowIso);
     safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+    safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, nowIso);
     safeLocalSet(MASTER_NAME_STORAGE_KEY, '');
     safeLocalSet(MASTER_NOTES_STORAGE_KEY, '');
 
@@ -2064,7 +2314,8 @@ export default function App() {
       masterCleared: true,
       masterMode: 'cleared',
       masterVersion: '',
-      updatedAt: nowIso
+      updatedAt: nowIso,
+      datasetReplacedAt: nowIso
     } satisfies MasterSnapshotRecord);
 
     setInspectingPole(null);
@@ -2107,6 +2358,7 @@ export default function App() {
           masterCleared: true,
           masterClearedAt: nowIso,
           masterUpdatedAt: nowIso,
+          masterDatasetReplacedAt: nowIso,
           masterName: '',
           masterNotes: '',
           masterPolesChunkCount: 0,
@@ -2338,7 +2590,9 @@ export default function App() {
           type: 'saveAppState',
           payload: {
             deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
-            deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current)
+            deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current),
+            rowTreesUpdatedAt: new Date().toISOString(),
+            rowTreesCount: nextTrees.length
           }
         })
       ];
@@ -2482,6 +2736,7 @@ export default function App() {
         masterModeRef.current = 'custom';
         loadedMasterVersionRef.current = nextVersion;
         masterUpdatedAtRef.current = nowIso;
+        masterDatasetReplacedAtRef.current = nowIso;
         basePolesRef.current = updatedBasePoles;
         baseSpansRef.current = updatedBaseSpans;
         localPolesRef.current = [];
@@ -2489,6 +2744,7 @@ export default function App() {
         safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
         safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextVersion);
         safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+        safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, nowIso);
         void persistCache(LOCAL_POLES_STORAGE_KEY, []);
         void persistCache(LOCAL_SPANS_STORAGE_KEY, []);
         void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
@@ -2499,7 +2755,8 @@ export default function App() {
           masterCleared: false,
           masterMode: 'custom',
           masterVersion: nextVersion,
-          updatedAt: nowIso
+          updatedAt: nowIso,
+          datasetReplacedAt: nowIso
         } satisfies MasterSnapshotRecord);
         gabungDeleteTasks.push(
           executeWithOutbox({
@@ -2515,6 +2772,7 @@ export default function App() {
                 masterMode: 'custom',
                 masterCleared: false,
                 masterUpdatedAt: nowIso,
+                masterDatasetReplacedAt: nowIso,
                 masterName: masterNameRef.current || DEFAULT_MASTER_NAME,
                 masterNotes: masterNotesRef.current,
                 deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
@@ -2615,6 +2873,7 @@ export default function App() {
         setIsMasterCleared(false);
         masterClearedAtRef.current = '';
         masterUpdatedAtRef.current = nowIso;
+        masterDatasetReplacedAtRef.current = nowIso;
         localPolesRef.current = [];
         localSpansRef.current = [];
         cloudPolesRef.current = [];
@@ -2643,6 +2902,7 @@ export default function App() {
         safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextMasterVersion);
         safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, '');
         safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+        safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, nowIso);
         safeLocalSet(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
         safeLocalSet(MASTER_NOTES_STORAGE_KEY, customNotes);
 
@@ -2655,7 +2915,8 @@ export default function App() {
             masterCleared: false,
             masterMode: 'custom',
             masterVersion: nextMasterVersion,
-            updatedAt: nowIso
+            updatedAt: nowIso,
+            datasetReplacedAt: nowIso
           } satisfies MasterSnapshotRecord)
         );
 
@@ -2697,6 +2958,7 @@ export default function App() {
                 masterCleared: false,
                 masterClearedAt: '',
                 masterUpdatedAt: nowIso,
+                masterDatasetReplacedAt: nowIso,
                 masterName: nextMasterFileName,
                 masterNotes: customNotes,
                 deletedPoleIds: [],
@@ -2767,6 +3029,7 @@ export default function App() {
           loadedMasterVersionRef.current = nextMasterVersion;
           setIsMasterCleared(false);
           masterUpdatedAtRef.current = nowIso;
+          masterDatasetReplacedAtRef.current = nowIso;
           basePolesRef.current = mergedAllPoles;
           baseSpansRef.current = mergedAllSpans;
           localPolesRef.current = [];
@@ -2778,6 +3041,7 @@ export default function App() {
           safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
           safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextMasterVersion);
           safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+          safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, nowIso);
           storagePromises.push(persistCache(LOCAL_POLES_STORAGE_KEY, []));
           storagePromises.push(persistCache(LOCAL_SPANS_STORAGE_KEY, []));
           storagePromises.push(
@@ -2789,7 +3053,8 @@ export default function App() {
               masterCleared: false,
               masterMode: 'custom',
               masterVersion: nextMasterVersion,
-              updatedAt: nowIso
+              updatedAt: nowIso,
+              datasetReplacedAt: nowIso
             } satisfies MasterSnapshotRecord)
           );
 
@@ -2809,6 +3074,7 @@ export default function App() {
                   masterMode: 'custom',
                   masterCleared: false,
                   masterUpdatedAt: nowIso,
+                  masterDatasetReplacedAt: nowIso,
                   masterName: masterNameRef.current || nextMasterFileName,
                   masterNotes: masterNotesRef.current,
                   deletedPoleIds: Array.from(deletedPoleIdsRef.current),
@@ -2994,6 +3260,8 @@ export default function App() {
           type: 'saveAppState',
           payload: {
             deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current),
+            rowTreesUpdatedAt: nowIso,
+            rowTreesCount: nextTrees.length,
             lastAction: `Impor ${isConstructionImport ? 'Konstruksi' : 'Pohon'} KMZ (${preparedTrees.length} titik)`
           }
         })
@@ -3366,12 +3634,14 @@ export default function App() {
     loadedMasterVersionRef.current = nextMasterVersion;
     masterClearedRef.current = false;
     masterUpdatedAtRef.current = nowIso;
+    masterDatasetReplacedAtRef.current = nowIso;
     setIsMasterCleared(false);
 
     safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
     safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextMasterVersion);
     safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
     safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+    safeLocalSet(MASTER_DATASET_REPLACED_AT_STORAGE_KEY, nowIso);
 
     basePolesRef.current = [...currentPoles];
     baseSpansRef.current = realigned;
@@ -3387,7 +3657,8 @@ export default function App() {
       masterCleared: false,
       masterMode: 'custom',
       masterVersion: nextMasterVersion,
-      updatedAt: nowIso
+      updatedAt: nowIso,
+      datasetReplacedAt: nowIso
     } satisfies MasterSnapshotRecord);
 
     recomputeMergedState();
@@ -3412,6 +3683,7 @@ export default function App() {
           masterMode: 'custom',
           masterCleared: false,
           masterUpdatedAt: nowIso,
+          masterDatasetReplacedAt: nowIso,
           masterName: masterNameRef.current || DEFAULT_MASTER_NAME,
           masterNotes: masterNotesRef.current,
           deletedSpanIds: [],

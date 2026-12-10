@@ -517,7 +517,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
 
     // ResizeObserver on map container ensures immediate redraw if container dimensions change
     let ro: ResizeObserver | null = null;
-    if (mapContainerRef.current) {
+    if (mapContainerRef.current && typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
         triggerInvalidate();
       });

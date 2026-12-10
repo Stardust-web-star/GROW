@@ -5,11 +5,13 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
   memoryLocalCache,
   doc,
   getDoc,
   getDocFromServer,
   getDocs,
+  getCountFromServer,
   collection,
   query,
   where,
@@ -134,9 +136,12 @@ export function isNetworkOrOfflineError(error: unknown): boolean {
   );
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  markCloudSyncFailure(error);
-  const errInfo: FirestoreErrorInfo = {
+function buildFirestoreErrorInfo(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -144,16 +149,42 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email
+        })) || []
     },
     operationType,
     path
   };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  markCloudSyncFailure(error);
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+function handleListenerError(
+  error: unknown,
+  operationType: OperationType,
+  path: string,
+  onError?: (err: any) => void
+) {
+  markCloudSyncFailure(error);
+  if (onError) onError(error);
+  if (isQuotaExceededError(error)) {
+    console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
+    return;
+  }
+  const code = (error as { code?: string })?.code;
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (code === 'permission-denied') {
+    throw new Error(JSON.stringify(errInfo));
+  }
 }
 
 // Initialize Firebase App & Resilient Cross-Device Firestore
@@ -162,32 +193,41 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 function createResilientFirestore(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
   if (typeof window !== 'undefined') {
-    try {
-      const instance = initializeFirestore(
-        app,
-        {
-          experimentalAutoDetectLongPolling: true,
-          localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
-        },
-        dbId
-      );
-      syncDiagnostics.persistenceMode = 'indexeddb';
-      return instance;
-    } catch (persistErr) {
-      console.warn('[Firebase] Persistent IndexedDB cache unavailable, falling back to memory cache:', persistErr);
-      syncDiagnostics.persistenceMode = 'memory';
+    const hasIndexedDb = typeof window.indexedDB !== 'undefined';
+    const hasBroadcastChannel = typeof (window as any).BroadcastChannel === 'function';
+
+    if (hasIndexedDb) {
       try {
-        return initializeFirestore(
+        const tabManager = hasBroadcastChannel
+          ? persistentMultipleTabManager()
+          : persistentSingleTabManager({ forceOwnership: true });
+        const instance = initializeFirestore(
           app,
           {
             experimentalAutoDetectLongPolling: true,
-            localCache: memoryLocalCache()
+            localCache: persistentLocalCache({ tabManager })
           },
           dbId
         );
-      } catch {
-        return getFirestore(app, dbId);
+        syncDiagnostics.persistenceMode = 'indexeddb';
+        return instance;
+      } catch (persistErr) {
+        console.warn('[Firebase] Persistent IndexedDB cache unavailable, falling back to memory cache:', persistErr);
       }
+    }
+
+    syncDiagnostics.persistenceMode = 'memory';
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+          localCache: memoryLocalCache()
+        },
+        dbId
+      );
+    } catch {
+      return getFirestore(app, dbId);
     }
   }
   syncDiagnostics.persistenceMode = 'memory';
@@ -224,9 +264,12 @@ export interface AppSyncState {
   masterCleared?: boolean;
   masterClearedAt?: string;
   masterUpdatedAt?: string;
+  masterDatasetReplacedAt?: string;
   masterVersion?: string;
   masterPolesChunkCount?: number;
   masterSpansChunkCount?: number;
+  rowTreesUpdatedAt?: string;
+  rowTreesCount?: number;
   lastUpdated: string;
   lastAction?: string;
   lastSource?: string;
@@ -284,7 +327,7 @@ export function subscribeToPoles(
 ) {
   const path = 'poles';
   const isIncremental = Boolean(options?.sinceUpdatedAt);
-  const maxDocs = options?.maxDocs ?? 1500;
+  const maxDocs = options?.maxDocs ?? 6000;
   const q = isIncremental
     ? query(collection(db, path), where('updatedAt', '>=', options!.sinceUpdatedAt!), limit(maxDocs))
     : query(collection(db, path), limit(maxDocs));
@@ -302,13 +345,7 @@ export function subscribeToPoles(
       onUpdate(poles, { fromCache: snapshot.metadata.fromCache, incremental: isIncremental });
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -320,7 +357,7 @@ export function subscribeToSpans(
 ) {
   const path = 'spans';
   const isIncremental = Boolean(options?.sinceUpdatedAt);
-  const maxDocs = options?.maxDocs ?? 1500;
+  const maxDocs = options?.maxDocs ?? 6000;
   const q = isIncremental
     ? query(collection(db, path), where('updatedAt', '>=', options!.sinceUpdatedAt!), limit(maxDocs))
     : query(collection(db, path), limit(maxDocs));
@@ -338,13 +375,7 @@ export function subscribeToSpans(
       onUpdate(spans, { fromCache: snapshot.metadata.fromCache, incremental: isIncremental });
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -355,7 +386,7 @@ export function subscribeToSpks(
   options?: { maxDocs?: number }
 ) {
   const path = 'spks';
-  const q = query(collection(db, path), limit(options?.maxDocs ?? 400));
+  const q = query(collection(db, path), limit(options?.maxDocs ?? 500));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -369,13 +400,7 @@ export function subscribeToSpks(
       onUpdate(spks, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -399,13 +424,7 @@ export function subscribeToUsers(
       onUpdate(users);
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -417,7 +436,7 @@ export function subscribeToRowTrees(
 ) {
   const path = 'row_trees';
   const isIncremental = Boolean(options?.sinceUpdatedAt);
-  const maxDocs = options?.maxDocs ?? (isIncremental ? 800 : 1000);
+  const maxDocs = options?.maxDocs ?? (isIncremental ? 1200 : 2000);
   const q = isIncremental
     ? query(collection(db, path), where('updatedAt', '>=', options!.sinceUpdatedAt!), limit(maxDocs))
     : query(collection(db, path), limit(maxDocs));
@@ -436,13 +455,7 @@ export function subscribeToRowTrees(
       onUpdate(trees, { fromCache: snapshot.metadata.fromCache, incremental: isIncremental });
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -465,13 +478,7 @@ export function subscribeToAppState(
       }
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -482,7 +489,7 @@ export function subscribeToKmzUploadHistory(
   options?: { maxDocs?: number }
 ) {
   const path = 'kmz_upload_history';
-  const q = query(collection(db, path), limit(options?.maxDocs ?? 300));
+  const q = query(collection(db, path), limit(options?.maxDocs ?? 400));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -497,15 +504,36 @@ export function subscribeToKmzUploadHistory(
       onUpdate(records, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
-      markCloudSyncFailure(error);
-      if (onError) onError(error);
-      if (isQuotaExceededError(error)) {
-        console.warn(`[Firestore Quota] Subscription paused for "${path}": daily read quota exceeded.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+      handleListenerError(error, OperationType.GET, path, onError);
     }
   );
+}
+
+export async function countCollectionInCloud(collectionName: string): Promise<number | null> {
+  try {
+    const snap = await getCountFromServer(collection(db, collectionName));
+    markCloudSyncSuccess();
+    return snap.data().count;
+  } catch (error) {
+    markCloudSyncFailure(error);
+    return null;
+  }
+}
+
+export async function fetchAllRowTreesFromCloud(maxDocs = 2000): Promise<RowTreeInspection[] | null> {
+  try {
+    const snap = await getDocs(query(collection(db, 'row_trees'), limit(maxDocs)));
+    const trees: RowTreeInspection[] = [];
+    snap.forEach((d) => {
+      trees.push(d.data() as RowTreeInspection);
+    });
+    trees.sort((a, b) => (b.updatedAt || b.waktu || '').localeCompare(a.updatedAt || a.waktu || ''));
+    markCloudSyncSuccess();
+    return trees;
+  } catch (error) {
+    markCloudSyncFailure(error);
+    return null;
+  }
 }
 
 export function cleanFirestoreId(rawId: string | undefined, fallbackPrefix = 'DOC'): string {
@@ -549,6 +577,12 @@ export function sanitizeForFirestore<T>(data: T): T {
   return data;
 }
 
+function safeFiniteNumber(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 function preparePoleDoc(pole: PoleData, fallbackUpdatedAt: string): { id: string; data: Record<string, any>; bytes: number } {
   const cleanId = cleanFirestoreId(pole.id, 'POLE');
   const cleanPhotos = (Array.isArray(pole.photos) ? pole.photos : [])
@@ -569,6 +603,9 @@ function preparePoleDoc(pole: PoleData, fallbackUpdatedAt: string): { id: string
     lng: clampCoord(cleanPole.lng, -180, 180, 128.2321),
     locationName: cleanPole.locationName ? String(cleanPole.locationName).slice(0, 256) : undefined,
     material: cleanPole.material ? String(cleanPole.material).slice(0, 32) : undefined,
+    heightMeters: safeFiniteNumber(cleanPole.heightMeters),
+    installationYear: safeFiniteNumber(cleanPole.installationYear),
+    clearanceDistanceMeters: safeFiniteNumber(cleanPole.clearanceDistanceMeters),
     physicalCondition: cleanPole.physicalCondition ? String(cleanPole.physicalCondition).slice(0, 64) : undefined,
     clearanceStatus: cleanPole.clearanceStatus ? String(cleanPole.clearanceStatus).slice(0, 128) : undefined,
     clearanceObject: cleanPole.clearanceObject ? String(cleanPole.clearanceObject).slice(0, 128) : undefined,
@@ -625,8 +662,11 @@ function prepareSpanDoc(span: CableSpan, fallbackUpdatedAt: string): { id: strin
     violationType: cleanSpan.violationType ? String(cleanSpan.violationType).slice(0, 128) : undefined,
     notes: cleanSpan.notes ? String(cleanSpan.notes).slice(0, 2000) : undefined,
     photoUrl: cleanSpan.photoUrl ? String(cleanSpan.photoUrl).slice(0, 500000) : undefined,
-    lengthMeters: Number(cleanSpan.lengthMeters || 0),
-    clearanceMeters: Number(cleanSpan.clearanceMeters || 0),
+    lengthMeters: safeFiniteNumber(cleanSpan.lengthMeters) ?? 0,
+    clearanceMeters: safeFiniteNumber(cleanSpan.clearanceMeters) ?? 0,
+    treeDistanceMeters: safeFiniteNumber(cleanSpan.treeDistanceMeters),
+    buildingDistanceMeters: safeFiniteNumber(cleanSpan.buildingDistanceMeters),
+    hasViolation: typeof cleanSpan.hasViolation === 'boolean' ? cleanSpan.hasViolation : Boolean(cleanSpan.hasViolation),
     updatedAt: String(cleanSpan.updatedAt || fallbackUpdatedAt).slice(0, 64)
   });
   return { id: cleanId, data: dataToSave, bytes: JSON.stringify(dataToSave).length };
@@ -964,7 +1004,8 @@ export async function saveRowTreeToCloud(tree: RowTreeInspection) {
   try {
     const dataToSave: Record<string, any> = {
       ...prepared.data,
-      // Remove legacy single-string duplicates so 5+5 photos fit under Firestore 1MB ceiling
+      // Explicitly remove cleared optional fields and legacy duplicates
+      catatan: prepared.data.catatan ? prepared.data.catatan : deleteField(),
       evidenSebelum: deleteField(),
       evidenSesudah: deleteField()
     };
@@ -1247,8 +1288,15 @@ export async function saveMasterSnapshotChunksToCloud(
   const allChunks = [...poleChunks, ...spanChunks];
 
   try {
-    for (const chunk of allChunks) {
-      await setDoc(doc(db, 'master_chunks', chunk.id), sanitizeForFirestore(chunk));
+    // Upload chunks with bounded concurrency (5 at a time) so large datasets complete in ~2-3s on mobile/PC
+    const CONCURRENCY = 5;
+    for (let i = 0; i < allChunks.length; i += CONCURRENCY) {
+      const batchSlice = allChunks.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batchSlice.map((chunk) =>
+          setDoc(doc(db, 'master_chunks', chunk.id), sanitizeForFirestore(chunk))
+        )
+      );
     }
     markCloudSyncSuccess();
     console.log(
@@ -1340,8 +1388,18 @@ export async function loadMasterSnapshotChunksFromCloud(
     const poleChunks = chunkDocs.filter((c) => c.kind === 'poles').sort((a, b) => a.index - b.index);
     const spanChunks = chunkDocs.filter((c) => c.kind === 'spans').sort((a, b) => a.index - b.index);
 
-    const poles = poleChunks.flatMap((c) => (Array.isArray(c.items) ? (c.items as PoleData[]) : []));
-    const spans = spanChunks.flatMap((c) => (Array.isArray(c.items) ? (c.items as CableSpan[]) : []));
+    const poles: PoleData[] = [];
+    for (const c of poleChunks) {
+      if (Array.isArray(c.items)) {
+        for (const item of c.items) poles.push(item as PoleData);
+      }
+    }
+    const spans: CableSpan[] = [];
+    for (const c of spanChunks) {
+      if (Array.isArray(c.items)) {
+        for (const item of c.items) spans.push(item as CableSpan);
+      }
+    }
     markCloudSyncSuccess();
     return { poles, spans };
   } catch (error) {

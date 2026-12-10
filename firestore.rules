@@ -131,9 +131,14 @@ service cloud.firestore {
              (!('masterCleared' in data) || data.masterCleared == null || (data.masterCleared is bool)) &&
              (!('masterClearedAt' in data) || data.masterClearedAt == null || (data.masterClearedAt is string && data.masterClearedAt.size() <= 64)) &&
              (!('masterUpdatedAt' in data) || data.masterUpdatedAt == null || (data.masterUpdatedAt is string && data.masterUpdatedAt.size() <= 64)) &&
+             (!('masterDatasetReplacedAt' in data) || data.masterDatasetReplacedAt == null || (data.masterDatasetReplacedAt is string && data.masterDatasetReplacedAt.size() <= 64)) &&
              (!('masterVersion' in data) || data.masterVersion == null || (data.masterVersion is string && data.masterVersion.size() <= 64)) &&
              (!('masterPolesChunkCount' in data) || data.masterPolesChunkCount == null || (data.masterPolesChunkCount is number && data.masterPolesChunkCount >= 0 && data.masterPolesChunkCount <= 500)) &&
              (!('masterSpansChunkCount' in data) || data.masterSpansChunkCount == null || (data.masterSpansChunkCount is number && data.masterSpansChunkCount >= 0 && data.masterSpansChunkCount <= 500)) &&
+             (!('rowTreesUpdatedAt' in data) || data.rowTreesUpdatedAt == null || (data.rowTreesUpdatedAt is string && data.rowTreesUpdatedAt.size() <= 64)) &&
+             (!('rowTreesCount' in data) || data.rowTreesCount == null || (data.rowTreesCount is number && data.rowTreesCount >= 0)) &&
+             (!('totalPolesCount' in data) || data.totalPolesCount == null || (data.totalPolesCount is number && data.totalPolesCount >= 0)) &&
+             (!('totalSpansCount' in data) || data.totalSpansCount == null || (data.totalSpansCount is number && data.totalSpansCount >= 0)) &&
              (!('lastAction' in data) || data.lastAction == null || (data.lastAction is string && data.lastAction.size() <= 256)) &&
              (!('lastSource' in data) || data.lastSource == null || (data.lastSource is string && data.lastSource.size() <= 128)) &&
              (!('deletedPoleIds' in data) || data.deletedPoleIds == null || (data.deletedPoleIds is list)) &&

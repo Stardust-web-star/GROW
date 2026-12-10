@@ -11,7 +11,7 @@ import {
 } from '../types';
 
 const MAX_EVIDENCE_PHOTOS_PER_POINT = 5;
-const MAX_COMPRESSED_PHOTO_CHARS = 110000;
+const MAX_COMPRESSED_PHOTO_CHARS = 72000;
 
 const ICON_URL_EXCLUSIONS = [
   'maps.google.com/mapfiles',

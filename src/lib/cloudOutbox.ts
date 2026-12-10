@@ -2,6 +2,7 @@ import {
   PoleData,
   CableSpan,
   MaintenanceWorkOrder,
+  UserAccount,
   RowTreeInspection,
   KmzUploadHistoryRecord
 } from '../types';
@@ -21,6 +22,8 @@ import {
   deleteSpansBatchFromCloud,
   saveSpkToCloud,
   deleteSpkFromCloud,
+  saveUserToCloud,
+  deleteUserFromCloud,
   saveKmzUploadHistoryToCloud,
   deleteKmzUploadHistoryFromCloud,
   saveAppStateToCloud,
@@ -49,6 +52,8 @@ export type OutboxOp =
   | { key: string; type: 'deleteSpansBatch'; payload: string[]; createdAt: number; attempts: number }
   | { key: string; type: 'saveSpk'; payload: MaintenanceWorkOrder; createdAt: number; attempts: number }
   | { key: string; type: 'deleteSpk'; payload: { id: string }; createdAt: number; attempts: number }
+  | { key: string; type: 'saveUser'; payload: UserAccount; createdAt: number; attempts: number }
+  | { key: string; type: 'deleteUser'; payload: { id: string }; createdAt: number; attempts: number }
   | { key: string; type: 'saveKmzHistory'; payload: KmzUploadHistoryRecord; createdAt: number; attempts: number }
   | { key: string; type: 'deleteKmzHistory'; payload: { id: string }; createdAt: number; attempts: number }
   | { key: string; type: 'saveAppState'; payload: Partial<AppSyncState>; createdAt: number; attempts: number }
@@ -92,6 +97,8 @@ export type NewOutboxOp =
   | { key: string; type: 'deleteSpansBatch'; payload: string[] }
   | { key: string; type: 'saveSpk'; payload: MaintenanceWorkOrder }
   | { key: string; type: 'deleteSpk'; payload: { id: string } }
+  | { key: string; type: 'saveUser'; payload: UserAccount }
+  | { key: string; type: 'deleteUser'; payload: { id: string } }
   | { key: string; type: 'saveKmzHistory'; payload: KmzUploadHistoryRecord }
   | { key: string; type: 'deleteKmzHistory'; payload: { id: string } }
   | { key: string; type: 'saveAppState'; payload: Partial<AppSyncState> }
@@ -288,6 +295,12 @@ async function executeOutboxOp(op: OutboxOp): Promise<void> {
     case 'deleteSpk':
       await deleteSpkFromCloud(op.payload.id);
       return;
+    case 'saveUser':
+      await saveUserToCloud(op.payload);
+      return;
+    case 'deleteUser':
+      await deleteUserFromCloud(op.payload.id);
+      return;
     case 'saveKmzHistory':
       await saveKmzUploadHistoryToCloud(op.payload);
       return;
@@ -326,21 +339,23 @@ function scheduleRetry(delayMs: number) {
 }
 
 /**
- * Executes a Firestore write immediately; if offline/error/rate-limited, persists into the
- * local retry outbox so changes are never silently dropped across PC/laptop/mobile devices.
+ * Write-ahead durable outbox: records the operation to persistent local storage BEFORE
+ * attempting the Firestore write so closing/refreshing the browser or switching apps mid-flight
+ * never loses mutations across PC/laptop/mobile devices.
  */
 export async function executeWithOutbox(op: NewOutboxOp): Promise<boolean> {
   ensureOutboxAutoFlushListeners();
   await hydrateOutbox();
   const fullOp: OutboxOp = { ...(op as any), createdAt: Date.now(), attempts: 0 };
 
-  // If browser already reports offline or daily quota cooldown is active, enqueue reliably without wasted requests
+  // Write-ahead persist first so mid-flight page close or 1.5s race cutoff never drops an update
+  await upsertQueueItem(op);
+
+  // If browser already reports offline or daily quota cooldown is active, keep safely queued
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    await upsertQueueItem(op);
     return false;
   }
   if (quotaBlocked && Date.now() - lastQuotaBlockedAt < QUOTA_COOLDOWN_MS) {
-    await upsertQueueItem(op);
     return false;
   }
 
@@ -358,7 +373,12 @@ export async function executeWithOutbox(op: NewOutboxOp): Promise<boolean> {
     if (quotaBlocked) {
       lastQuotaBlockedAt = Date.now();
     }
-    await upsertQueueItem(op);
+    const target = queue.find((q) => q.key === op.key);
+    if (target) {
+      target.attempts += 1;
+    }
+    scheduleRetry(quotaBlocked ? QUOTA_COOLDOWN_MS : 10_000);
+    notifyStatusListeners();
     return false;
   }
 }
@@ -446,14 +466,19 @@ export function getPendingOutboxIds(): {
   spanSaveIds: Set<string>;
   spkSaveIds: Set<string>;
   historySaveIds: Set<string>;
+  hasAppState: boolean;
 } {
   const rowTreeSaveIds = new Set<string>();
   const poleSaveIds = new Set<string>();
   const spanSaveIds = new Set<string>();
   const spkSaveIds = new Set<string>();
   const historySaveIds = new Set<string>();
+  let hasAppState = false;
 
   for (const op of queue) {
+    if (op.type === 'saveAppState' || op.type === 'publishMasterSnapshot') {
+      hasAppState = true;
+    }
     if (op.type === 'saveRowTree' && op.payload?.id) rowTreeSaveIds.add(op.payload.id);
     if (op.type === 'saveRowTreesBatch') {
       for (const t of op.payload) {
@@ -476,7 +501,7 @@ export function getPendingOutboxIds(): {
     if (op.type === 'saveKmzHistory' && op.payload?.id) historySaveIds.add(op.payload.id);
   }
 
-  return { rowTreeSaveIds, poleSaveIds, spanSaveIds, spkSaveIds, historySaveIds };
+  return { rowTreeSaveIds, poleSaveIds, spanSaveIds, spkSaveIds, historySaveIds, hasAppState };
 }
 
 export function ensureOutboxAutoFlushListeners() {
@@ -491,6 +516,7 @@ export function ensureOutboxAutoFlushListeners() {
 
   window.addEventListener('online', triggerFlush);
   window.addEventListener('focus', triggerFlush);
+  window.addEventListener('pageshow', triggerFlush);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
@@ -502,7 +528,7 @@ export function ensureOutboxAutoFlushListeners() {
   // Initial hydrate & flush after boot
   void hydrateOutbox().then(() => {
     if (queue.length > 0) {
-      scheduleRetry(2000);
+      scheduleRetry(1500);
     }
   });
 }

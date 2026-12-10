@@ -5,7 +5,8 @@ import {
   XCircle, RefreshCw, AlertTriangle, UserCheck, Lock, Building, Mail, Sparkles 
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
-import { db, saveUserToCloud, deleteUserFromCloud, subscribeToUsers, saveAppStateToCloud } from '../lib/firebase';
+import { db, saveUserToCloud, subscribeToUsers } from '../lib/firebase';
+import { executeWithOutbox } from '../lib/cloudOutbox';
 import { safeLocalGet, safeLocalSet } from '../lib/safeStorage';
 import { INITIAL_USERS } from '../data/initialUsers';
 
@@ -73,7 +74,11 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
 
   const markPetugasRowSeeded = () => {
     safeLocalSet(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
-    saveAppStateToCloud({ petugasRowSeededV1: true }).catch(() => {});
+    void executeWithOutbox({
+      key: 'appState',
+      type: 'saveAppState',
+      payload: { petugasRowSeededV1: true }
+    });
   };
 
   const fetchUsers = async () => {
@@ -207,8 +212,12 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
       // Optimistic state update
       setUsers(prev => [newUser, ...prev]);
 
-      // Save to Cloud Firestore (syncs across AI Studio and Vercel)
-      await saveUserToCloud(newUser);
+      // Save to Cloud Firestore via durable outbox (syncs automatically across PC/mobile)
+      await executeWithOutbox({
+        key: `user:${newUser.id}`,
+        type: 'saveUser',
+        payload: newUser
+      });
 
       // Also notify local server if available
       try {
@@ -253,8 +262,12 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
       // Optimistic state update
       setUsers(prev => prev.map(u => u.id === editingUser.id ? updatedUser : u));
 
-      // Save to Cloud Firestore
-      await saveUserToCloud(updatedUser);
+      // Save to Cloud Firestore via durable outbox
+      await executeWithOutbox({
+        key: `user:${updatedUser.id}`,
+        type: 'saveUser',
+        payload: updatedUser
+      });
 
       // Also notify local server
       try {
@@ -283,8 +296,12 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
         markPetugasRowSeeded();
       }
 
-      // Delete from Cloud Firestore
-      await deleteUserFromCloud(deletingUser.id);
+      // Delete from Cloud Firestore via durable outbox
+      await executeWithOutbox({
+        key: `userDel:${deletingUser.id}`,
+        type: 'deleteUser',
+        payload: { id: deletingUser.id }
+      });
 
       // Also notify local server
       try {
