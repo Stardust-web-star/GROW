@@ -5,6 +5,7 @@ import growEmblemImg from '../assets/images/GROW_Emblem.png';
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, Key, AlertCircle, Sparkles, CheckCircle2, Clock } from 'lucide-react';
 
 import { loginWithCloudOrLocal } from '../lib/authService';
+import { safeSessionSet, safeLocalRemove } from '../lib/safeStorage';
 import plnRowInspectionBg from '../assets/images/pln_row_inspection_1792108668671.jpg';
 
 interface LoginScreenProps {
@@ -39,10 +40,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, sessio
     try {
       const user = await loginWithCloudOrLocal(userId, password);
 
-      // Store session in sessionStorage (auto-clears when tab/browser is closed)
-      sessionStorage.setItem('grow_pln_user', JSON.stringify(user));
-      sessionStorage.setItem('grow_last_activity', Date.now().toString());
-      localStorage.removeItem('grow_pln_user');
+      // Store session safely (supports Safari Private Browsing & restricted WebViews)
+      safeSessionSet('grow_pln_user', JSON.stringify(user));
+      safeSessionSet('grow_last_activity', Date.now().toString());
+      safeLocalRemove('grow_pln_user');
       setIsLoggingInSuccess(true);
       setTimeout(() => {
         onLoginSuccess(user);

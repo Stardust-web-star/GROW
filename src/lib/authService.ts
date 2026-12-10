@@ -2,21 +2,18 @@ import { collection, getDocs, getDoc, doc, updateDoc } from 'firebase/firestore'
 import { db, saveUserToCloud, saveAppStateToCloud } from './firebase';
 import { UserAccount } from '../types';
 import { INITIAL_USERS } from '../data/initialUsers';
+import { safeLocalGet, safeLocalSet } from './safeStorage';
 
 const PETUGAS_ROW_SEED_STORAGE_KEY = 'grow_petugasrow_seeded_v1';
 
 async function hasPetugasRowBeenSeededOnce(): Promise<boolean> {
-  try {
-    if (localStorage.getItem(PETUGAS_ROW_SEED_STORAGE_KEY) === 'true') {
-      return true;
-    }
-  } catch {}
+  if (safeLocalGet(PETUGAS_ROW_SEED_STORAGE_KEY) === 'true') {
+    return true;
+  }
   try {
     const stateSnap = await getDoc(doc(db, 'app_state', 'global'));
     if (stateSnap.exists() && stateSnap.data()?.petugasRowSeededV1 === true) {
-      try {
-        localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
-      } catch {}
+      safeLocalSet(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
       return true;
     }
   } catch {
@@ -95,9 +92,7 @@ export async function loginWithCloudOrLocal(
           try {
             await saveUserToCloud(syncedUser);
             await saveAppStateToCloud({ petugasRowSeededV1: true });
-            try {
-              localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
-            } catch {}
+            safeLocalSet(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
           } catch {}
           const { password: _, ...safeUser } = syncedUser;
           return safeUser as UserAccount;

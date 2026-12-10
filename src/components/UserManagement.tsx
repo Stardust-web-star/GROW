@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { db, saveUserToCloud, deleteUserFromCloud, subscribeToUsers, saveAppStateToCloud } from '../lib/firebase';
+import { safeLocalGet, safeLocalSet } from '../lib/safeStorage';
 import { INITIAL_USERS } from '../data/initialUsers';
 
 const PETUGAS_ROW_SEED_STORAGE_KEY = 'grow_petugasrow_seeded_v1';
@@ -54,17 +55,13 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
   });
 
   const hasPetugasRowBeenSeededOnce = async (): Promise<boolean> => {
-    try {
-      if (localStorage.getItem(PETUGAS_ROW_SEED_STORAGE_KEY) === 'true') {
-        return true;
-      }
-    } catch {}
+    if (safeLocalGet(PETUGAS_ROW_SEED_STORAGE_KEY) === 'true') {
+      return true;
+    }
     try {
       const stateSnap = await getDoc(doc(db, 'app_state', 'global'));
       if (stateSnap.exists() && stateSnap.data()?.petugasRowSeededV1 === true) {
-        try {
-          localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
-        } catch {}
+        safeLocalSet(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
         return true;
       }
     } catch {
@@ -75,9 +72,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
   };
 
   const markPetugasRowSeeded = () => {
-    try {
-      localStorage.setItem(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
-    } catch {}
+    safeLocalSet(PETUGAS_ROW_SEED_STORAGE_KEY, 'true');
     saveAppStateToCloud({ petugasRowSeededV1: true }).catch(() => {});
   };
 

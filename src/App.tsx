@@ -18,37 +18,38 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { FeederCombobox } from './components/FeederCombobox';
 import { GeoLocationPermissionModal } from './components/GeoLocationPermissionModal';
 import { WhatsAppReportModal, ReportCategory } from './components/WhatsAppReportModal';
+import { SyncStatusModal } from './components/SyncStatusModal';
 import { Plus, X } from 'lucide-react';
 import {
-  savePoleToCloud,
-  savePolesBatchToCloud,
-  deletePoleFromCloud,
-  deletePolesBatchFromCloud,
-  saveSpanToCloud,
-  saveSpansBatchToCloud,
-  deleteSpanFromCloud,
-  deleteSpansBatchFromCloud,
-  saveSpkToCloud,
-  deleteSpkFromCloud,
-  saveRowTreeToCloud,
-  saveRowTreesBatchToCloud,
-  deleteRowTreeFromCloud,
-  deleteRowTreesBatchFromCloud,
-  saveKmzUploadHistoryToCloud,
-  deleteKmzUploadHistoryFromCloud,
-  saveAppStateToCloud,
   subscribeToPoles,
   subscribeToSpans,
   subscribeToSpks,
   subscribeToRowTrees,
   subscribeToKmzUploadHistory,
   subscribeToAppState,
+  subscribeToOutboxStatus,
+  subscribeToSyncDiagnostics,
+  getSyncDiagnostics,
+  getPendingOutboxIds,
+  executeWithOutbox,
+  flushCloudOutbox,
+  loadMasterSnapshotChunksFromCloud,
   ensureAllGreenBaselineInCloud,
   mergePolesWithCloud,
-  mergeSpansWithCloud
+  mergeSpansWithCloud,
+  OutboxStatus
 } from './lib/syncManager';
-import { SystemMetaState } from './lib/firebase';
+import { SystemMetaState, SyncDiagnostics } from './lib/firebase';
 import { idbGet, idbSet } from './lib/localDb';
+import {
+  safeLocalGet,
+  safeLocalSet,
+  safeLocalRemove,
+  safeSessionGet,
+  safeSessionSet,
+  safeSessionRemove,
+  safeParseTimestampMs
+} from './lib/safeStorage';
 
 const TAB_ORDER: Array<'map' | 'rowTrees' | 'clearance' | 'ai' | 'spk' | 'kmz' | 'users'> = [
   'map',
@@ -75,16 +76,16 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
     try {
       // Purge any legacy localStorage persistence to ensure closed-tab logs out
-      localStorage.removeItem('grow_pln_user');
+      safeLocalRemove('grow_pln_user');
 
-      const saved = sessionStorage.getItem('grow_pln_user');
-      const lastActive = sessionStorage.getItem('grow_last_activity');
+      const saved = safeSessionGet('grow_pln_user');
+      const lastActive = safeSessionGet('grow_last_activity');
       if (saved) {
         if (lastActive) {
           const elapsed = Date.now() - parseInt(lastActive, 10);
           if (elapsed >= 7 * 60 * 1000) {
-            sessionStorage.removeItem('grow_pln_user');
-            sessionStorage.removeItem('grow_last_activity');
+            safeSessionRemove('grow_pln_user');
+            safeSessionRemove('grow_last_activity');
             return null;
           }
         }
@@ -104,8 +105,8 @@ export default function App() {
 
   useEffect(() => {
     try {
-      const disallowed = sessionStorage.getItem('pln_geo_disallowed');
-      const granted = localStorage.getItem('pln_geo_permission');
+      const disallowed = safeSessionGet('pln_geo_disallowed');
+      const granted = safeLocalGet('pln_geo_permission');
       if (disallowed === 'true' || granted === 'granted') return;
 
       if (navigator.permissions && navigator.permissions.query) {
@@ -114,7 +115,7 @@ export default function App() {
             if (status.state === 'prompt') {
               setShowGeoModal(true);
             } else if (status.state === 'granted') {
-              localStorage.setItem('pln_geo_permission', 'granted');
+              safeLocalSet('pln_geo_permission', 'granted');
             }
           })
           .catch(() => {
@@ -131,9 +132,9 @@ export default function App() {
   const handleLogout = useCallback((reason?: 'manual' | 'inactivity') => {
     setIsLoggingOut(true);
     setTimeout(() => {
-      sessionStorage.removeItem('grow_pln_user');
-      sessionStorage.removeItem('grow_last_activity');
-      localStorage.removeItem('grow_pln_user');
+      safeSessionRemove('grow_pln_user');
+      safeSessionRemove('grow_last_activity');
+      safeLocalRemove('grow_pln_user');
       setCurrentUser(null);
       setIsLoggingOut(false);
       setActiveTab('map');
@@ -150,12 +151,12 @@ export default function App() {
     if (!currentUser) return;
 
     // Stamp current interaction timestamp
-    sessionStorage.setItem('grow_last_activity', Date.now().toString());
+    safeSessionSet('grow_last_activity', Date.now().toString());
 
     let timeoutId: any;
 
     const resetInactivityTimer = () => {
-      sessionStorage.setItem('grow_last_activity', Date.now().toString());
+      safeSessionSet('grow_last_activity', Date.now().toString());
       clearTimeout(timeoutId);
       timeoutId = setTimeout(() => {
         handleLogout('inactivity');
@@ -194,7 +195,7 @@ export default function App() {
 
     // Periodic check interval (handles tab sleep, backgrounding, or tab switching)
     const intervalId = setInterval(() => {
-      const lastActive = sessionStorage.getItem('grow_last_activity');
+      const lastActive = safeSessionGet('grow_last_activity');
       if (lastActive) {
         const elapsed = Date.now() - parseInt(lastActive, 10);
         if (elapsed >= INACTIVITY_TIMEOUT_MS) {
@@ -265,6 +266,8 @@ export default function App() {
   const HISTORY_LINKED_ITEMS_STORAGE_KEY = 'grow_history_linked_items_cache';
   const ROW_TREES_STORAGE_KEY = 'grow_row_trees_cache';
   const KMZ_HISTORY_STORAGE_KEY = 'grow_kmz_upload_history_cache';
+  const MASTER_MODE_STORAGE_KEY = 'grow_master_mode_cache';
+  const MASTER_VERSION_STORAGE_KEY = 'grow_master_version_cache';
   const MASTER_SNAPSHOT_STORAGE_KEY = 'grow_master_poles_snapshot';
   const MASTER_HISTORY_ID = 'MASTER-DATA-UTAMA';
   const DEFAULT_MASTER_NAME = 'TITIK TIANG BGL.kml';
@@ -284,12 +287,14 @@ export default function App() {
     masterName: string;
     masterNotes: string;
     masterCleared: boolean;
+    masterMode?: 'default' | 'custom' | 'cleared';
+    masterVersion?: string;
     updatedAt: string;
   };
 
   const readJsonCache = <T,>(key: string, fallback: T): T => {
     try {
-      const raw = localStorage.getItem(key);
+      const raw = safeLocalGet(key);
       if (raw) {
         return JSON.parse(raw) as T;
       }
@@ -342,13 +347,14 @@ export default function App() {
 
   const writeJsonCache = (key: string, value: unknown) => {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      const ok = safeLocalSet(key, JSON.stringify(value));
+      if (!ok && Array.isArray(value)) {
+        safeLocalSet(key, JSON.stringify(stripHeavyMediaForLocalStorage(value)));
+      }
     } catch {
-      // Fallback when embedded base64 photos exceed browser's 5MB localStorage limit:
-      // keep lightweight metadata/coordinates synchronously in localStorage while full data stays in IndexedDB
       if (Array.isArray(value)) {
         try {
-          localStorage.setItem(key, JSON.stringify(stripHeavyMediaForLocalStorage(value)));
+          safeLocalSet(key, JSON.stringify(stripHeavyMediaForLocalStorage(value)));
         } catch {}
       }
     }
@@ -373,8 +379,8 @@ export default function App() {
           map.set(t.id, t);
           return;
         }
-        const existingMs = Date.parse(existing.updatedAt || existing.createdAt || existing.waktu || '') || 0;
-        const incomingMs = Date.parse(t.updatedAt || t.createdAt || t.waktu || '') || 0;
+        const existingMs = safeParseTimestampMs(existing.updatedAt || existing.createdAt || existing.waktu);
+        const incomingMs = safeParseTimestampMs(t.updatedAt || t.createdAt || t.waktu);
         const winner = incomingMs > existingMs ? t : existing;
         const loser = incomingMs > existingMs ? existing : t;
 
@@ -440,8 +446,8 @@ export default function App() {
           map.set(idLower, p);
           return;
         }
-        const existingMs = Date.parse(existing.updatedAt || '') || 0;
-        const incomingMs = Date.parse(p.updatedAt || '') || 0;
+        const existingMs = safeParseTimestampMs(existing.updatedAt);
+        const incomingMs = safeParseTimestampMs(p.updatedAt);
         const winner = incomingMs >= existingMs ? p : existing;
         const loser = incomingMs >= existingMs ? existing : p;
         const winnerPhotos =
@@ -472,43 +478,37 @@ export default function App() {
   );
 
   const initialMasterCleared = useMemo(() => {
-    try {
-      return localStorage.getItem(MASTER_CLEARED_STORAGE_KEY) === 'true';
-    } catch {
-      return false;
-    }
+    return safeLocalGet(MASTER_CLEARED_STORAGE_KEY) === 'true';
+  }, []);
+
+  const initialMasterMode = useMemo<'default' | 'custom' | 'cleared'>(() => {
+    const raw = safeLocalGet(MASTER_MODE_STORAGE_KEY);
+    if (raw === 'custom' || raw === 'cleared' || raw === 'default') return raw;
+    return initialMasterCleared ? 'cleared' : 'default';
+  }, [initialMasterCleared]);
+
+  const initialMasterVersion = useMemo(() => {
+    return safeLocalGet(MASTER_VERSION_STORAGE_KEY) || '';
   }, []);
 
   const initialMasterName = useMemo(() => {
-    try {
-      const stored = localStorage.getItem(MASTER_NAME_STORAGE_KEY);
-      if (stored !== null) return stored;
-    } catch {}
+    const stored = safeLocalGet(MASTER_NAME_STORAGE_KEY);
+    if (stored !== null) return stored;
     return initialMasterCleared ? '' : DEFAULT_MASTER_NAME;
   }, [initialMasterCleared]);
 
   const initialMasterNotes = useMemo(() => {
-    try {
-      const stored = localStorage.getItem(MASTER_NOTES_STORAGE_KEY);
-      if (stored !== null) return stored;
-    } catch {}
+    const stored = safeLocalGet(MASTER_NOTES_STORAGE_KEY);
+    if (stored !== null) return stored;
     return initialMasterCleared ? '' : DEFAULT_MASTER_NOTES;
   }, [initialMasterCleared]);
 
   const initialMasterClearedAt = useMemo(() => {
-    try {
-      return localStorage.getItem(MASTER_CLEARED_AT_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
+    return safeLocalGet(MASTER_CLEARED_AT_STORAGE_KEY) || '';
   }, []);
 
   const initialMasterUpdatedAt = useMemo(() => {
-    try {
-      return localStorage.getItem(MASTER_UPDATED_AT_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
+    return safeLocalGet(MASTER_UPDATED_AT_STORAGE_KEY) || '';
   }, []);
 
   // Synchronization refs hydrated from localStorage so edits/deletes survive refresh & logout even offline/over quota
@@ -555,11 +555,16 @@ export default function App() {
   const deletedRowTreeIdsRef = useRef<Set<string>>(new Set(initialDeletedRowTreeIds));
   const historyLinkedItemsRef = useRef<Record<string, HistoryLinkedItemsRecord>>(initialHistoryLinkedItems);
   const masterClearedRef = useRef<boolean>(initialMasterCleared);
+  const masterModeRef = useRef<'default' | 'custom' | 'cleared'>(initialMasterMode);
+  const loadedMasterVersionRef = useRef<string>(initialMasterVersion);
+  const fetchingMasterVersionRef = useRef<string>('');
   const masterClearedAtRef = useRef<string>(initialMasterClearedAt);
   const masterUpdatedAtRef = useRef<string>(initialMasterUpdatedAt);
   const masterNameRef = useRef<string>(initialMasterName);
   const masterNotesRef = useRef<string>(initialMasterNotes);
   const serverMasterLoadedRef = useRef<boolean>(false);
+  const cloudAppStateLoadedRef = useRef<boolean>(false);
+  const cloudSpksLoadedRef = useRef<boolean>(false);
 
   const buildMasterHistoryRecord = useCallback(
     (
@@ -647,7 +652,7 @@ export default function App() {
   );
   const [spks, setSpks] = useState<MaintenanceWorkOrder[]>(() => {
     try {
-      const cached = localStorage.getItem('grow_spks_cache');
+      const cached = safeLocalGet('grow_spks_cache');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
@@ -657,7 +662,7 @@ export default function App() {
   });
   const [rowTrees, setRowTrees] = useState<RowTreeInspection[]>(() => {
     try {
-      const cached = localStorage.getItem(ROW_TREES_STORAGE_KEY);
+      const cached = safeLocalGet(ROW_TREES_STORAGE_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) {
@@ -693,6 +698,14 @@ export default function App() {
   const [isMasterCleared, setIsMasterCleared] = useState<boolean>(initialMasterCleared);
   const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(true);
   const [systemMeta, setSystemMeta] = useState<SystemMetaState | null>(null);
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatus>({
+    pendingCount: 0,
+    isFlushing: false,
+    lastFlushError: null,
+    quotaBlocked: false
+  });
+  const [syncDiagnostics, setSyncDiagnostics] = useState<SyncDiagnostics>(() => getSyncDiagnostics());
+  const [showSyncModal, setShowSyncModal] = useState<boolean>(false);
 
   const [inspectingPole, setInspectingPole] = useState<PoleData | null>(null);
   const [showAddPoleModal, setShowAddPoleModal] = useState<boolean>(false);
@@ -758,7 +771,11 @@ export default function App() {
   const handleUpdateFeederColor = (feederName: string, newColor: string) => {
     setFeederColors(prev => {
       const updated = { ...prev, [feederName]: newColor };
-      saveAppStateToCloud({ feederColors: JSON.stringify(updated) }).catch(() => {});
+      void executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: { feederColors: JSON.stringify(updated) }
+      });
       return updated;
     });
   };
@@ -787,25 +804,26 @@ export default function App() {
   const handleRenameFeeder = async (oldName: string, newName: string) => {
     const trimmed = newName.trim();
     if (!trimmed || trimmed === oldName) return;
+    const nowIso = new Date().toISOString();
 
     // 1. Update all poles belonging to this feeder
-    const updatedPoles = poles.map(p => p.feeder === oldName ? { ...p, feeder: trimmed } : p);
+    const updatedPoles = poles.map(p => p.feeder === oldName ? { ...p, feeder: trimmed, updatedAt: nowIso } : p);
     setPoles(updatedPoles);
 
     // 2. Update all spans belonging to this feeder
-    const updatedSpans = spans.map(s => s.feeder === oldName ? { ...s, feeder: trimmed } : s);
+    const updatedSpans = spans.map(s => s.feeder === oldName ? { ...s, feeder: trimmed, updatedAt: nowIso } : s);
     setSpans(updatedSpans);
-    baseSpansRef.current = baseSpansRef.current.map(s => s.feeder === oldName ? { ...s, feeder: trimmed } : s);
-    cloudSpansRef.current = cloudSpansRef.current.map(s => s.feeder === oldName ? { ...s, feeder: trimmed } : s);
+    basePolesRef.current = basePolesRef.current.map(p => p.feeder === oldName ? { ...p, feeder: trimmed, updatedAt: nowIso } : p);
+    cloudPolesRef.current = cloudPolesRef.current.map(p => p.feeder === oldName ? { ...p, feeder: trimmed, updatedAt: nowIso } : p);
+    baseSpansRef.current = baseSpansRef.current.map(s => s.feeder === oldName ? { ...s, feeder: trimmed, updatedAt: nowIso } : s);
+    cloudSpansRef.current = cloudSpansRef.current.map(s => s.feeder === oldName ? { ...s, feeder: trimmed, updatedAt: nowIso } : s);
 
     // 3. Migrate colors & visibility
-    setFeederColors(prev => {
-      const copy = { ...prev };
-      if (copy[oldName]) {
-        copy[trimmed] = copy[oldName];
-      }
-      return copy;
-    });
+    const nextColors = { ...feederColors };
+    if (nextColors[oldName]) {
+      nextColors[trimmed] = nextColors[oldName];
+    }
+    setFeederColors(nextColors);
 
     setFeederVisibility(prev => {
       const copy = { ...prev };
@@ -815,22 +833,39 @@ export default function App() {
       return copy;
     });
 
-    // 4. Persist changed poles & spans to Cloud Firestore
-    try {
-      const changedPoles = updatedPoles.filter(p => p.feeder === trimmed);
-      for (const p of changedPoles) {
-        savePoleToCloud(p).catch(() => {});
-      }
-      const changedSpans = updatedSpans.filter(s => s.feeder === trimmed);
-      for (const s of changedSpans) {
-        saveSpanToCloud(s).catch(() => {});
-      }
-      await saveAppStateToCloud({
-        feederColors: JSON.stringify({ ...feederColors, [trimmed]: feederColors[oldName] || '#22C55E' })
-      });
-    } catch (err) {
-      console.error('Error persisting renamed feeder:', err);
+    // 4. Persist changed poles & spans reliably via Outbox
+    const changedPoles = updatedPoles.filter(p => p.feeder === trimmed);
+    const changedSpans = updatedSpans.filter(s => s.feeder === trimmed);
+    const cloudTasks: Promise<unknown>[] = [];
+    for (let i = 0; i < changedPoles.length; i += 200) {
+      cloudTasks.push(
+        executeWithOutbox({
+          key: `renamePoles:${trimmed}:${i}`,
+          type: 'savePolesBatch',
+          payload: changedPoles.slice(i, i + 200)
+        })
+      );
     }
+    for (let i = 0; i < changedSpans.length; i += 200) {
+      cloudTasks.push(
+        executeWithOutbox({
+          key: `renameSpans:${trimmed}:${i}`,
+          type: 'saveSpansBatch',
+          payload: changedSpans.slice(i, i + 200)
+        })
+      );
+    }
+    cloudTasks.push(
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          feederColors: JSON.stringify(nextColors),
+          lastAction: `Ubah nama penyulang ${oldName} -> ${trimmed}`
+        }
+      })
+    );
+    await Promise.allSettled(cloudTasks);
   };
 
   // New Custom Pole Form
@@ -844,9 +879,9 @@ export default function App() {
   const getCombinedPolesOverlay = useCallback((): PoleData[] => {
     const combined = [...cloudPolesRef.current, ...localPolesRef.current];
     if (masterClearedRef.current && masterClearedAtRef.current) {
-      const clearedMs = Date.parse(masterClearedAtRef.current) || 0;
+      const clearedMs = safeParseTimestampMs(masterClearedAtRef.current);
       return combined.filter((p) => {
-        const uMs = p.updatedAt ? Date.parse(p.updatedAt) : 0;
+        const uMs = safeParseTimestampMs(p.updatedAt);
         return uMs > clearedMs;
       });
     }
@@ -857,9 +892,9 @@ export default function App() {
     // Combine cloud and local spans ordered oldest -> newest by updatedAt so the newest mutation always wins in mergeSpansWithCloud
     let combined = [...cloudSpansRef.current, ...localSpansRef.current];
     if (masterClearedRef.current && masterClearedAtRef.current) {
-      const clearedMs = Date.parse(masterClearedAtRef.current) || 0;
+      const clearedMs = safeParseTimestampMs(masterClearedAtRef.current);
       combined = combined.filter((s) => {
-        const uMs = s.updatedAt ? Date.parse(s.updatedAt) : 0;
+        const uMs = safeParseTimestampMs(s.updatedAt);
         return uMs > clearedMs;
       });
     }
@@ -882,8 +917,18 @@ export default function App() {
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         serverMasterLoadedRef.current = true;
+        // Never overwrite Cloud Firestore authoritative custom/cleared master state with local dev server data
+        if (
+          cloudAppStateLoadedRef.current &&
+          (masterModeRef.current === 'custom' ||
+            masterModeRef.current === 'cleared' ||
+            Boolean(loadedMasterVersionRef.current))
+        ) {
+          return;
+        }
         if (data.masterCleared === true) {
           masterClearedRef.current = true;
+          masterModeRef.current = 'cleared';
           setIsMasterCleared(true);
           masterNameRef.current = '';
           setMasterName('');
@@ -891,11 +936,10 @@ export default function App() {
           setMasterNotes('');
           basePolesRef.current = [];
           baseSpansRef.current = [];
-          try {
-            localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'true');
-            localStorage.setItem(MASTER_NAME_STORAGE_KEY, '');
-            localStorage.setItem(MASTER_NOTES_STORAGE_KEY, '');
-          } catch {}
+          safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'true');
+          safeLocalSet(MASTER_MODE_STORAGE_KEY, 'cleared');
+          safeLocalSet(MASTER_NAME_STORAGE_KEY, '');
+          safeLocalSet(MASTER_NOTES_STORAGE_KEY, '');
           setKmzUploadHistory((prev) => {
             const next = mergeHistoryWithActiveMaster(prev, '', true, [], [], '');
             void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
@@ -904,9 +948,7 @@ export default function App() {
         } else {
           masterClearedRef.current = false;
           setIsMasterCleared(false);
-          try {
-            localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
-          } catch {}
+          safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
           if (Array.isArray(data.poles)) {
             basePolesRef.current = data.poles;
           }
@@ -924,10 +966,8 @@ export default function App() {
           setMasterName(resolvedMasterName);
           masterNotesRef.current = resolvedMasterNotes;
           setMasterNotes(resolvedMasterNotes);
-          try {
-            localStorage.setItem(MASTER_NAME_STORAGE_KEY, resolvedMasterName);
-            localStorage.setItem(MASTER_NOTES_STORAGE_KEY, resolvedMasterNotes);
-          } catch {}
+          safeLocalSet(MASTER_NAME_STORAGE_KEY, resolvedMasterName);
+          safeLocalSet(MASTER_NOTES_STORAGE_KEY, resolvedMasterNotes);
 
           setKmzUploadHistory((prev) => {
             const next = mergeHistoryWithActiveMaster(
@@ -955,7 +995,9 @@ export default function App() {
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
-        if (data.spks && data.spks.length > 0) setSpks(data.spks);
+        if (!cloudSpksLoadedRef.current && data.spks && data.spks.length > 0) {
+          setSpks(data.spks);
+        }
       }
     } catch (err) {}
   };
@@ -1088,9 +1130,11 @@ export default function App() {
           writeJsonCache(ROW_TREES_STORAGE_KEY, mergedTrees);
         }
 
-        if (idbMasterSnapshot && !serverMasterLoadedRef.current) {
+        if (idbMasterSnapshot && !serverMasterLoadedRef.current && !cloudAppStateLoadedRef.current) {
           if (idbMasterSnapshot.masterCleared) {
             masterClearedRef.current = true;
+            masterModeRef.current = 'cleared';
+            loadedMasterVersionRef.current = '';
             setIsMasterCleared(true);
             masterNameRef.current = '';
             setMasterName('');
@@ -1101,6 +1145,14 @@ export default function App() {
           } else if (Array.isArray(idbMasterSnapshot.poles) && idbMasterSnapshot.poles.length > 0) {
             masterClearedRef.current = false;
             setIsMasterCleared(false);
+            if (idbMasterSnapshot.masterMode) {
+              masterModeRef.current = idbMasterSnapshot.masterMode;
+              safeLocalSet(MASTER_MODE_STORAGE_KEY, idbMasterSnapshot.masterMode);
+            }
+            if (idbMasterSnapshot.masterVersion) {
+              loadedMasterVersionRef.current = idbMasterSnapshot.masterVersion;
+              safeLocalSet(MASTER_VERSION_STORAGE_KEY, idbMasterSnapshot.masterVersion);
+            }
             basePolesRef.current = idbMasterSnapshot.poles;
             baseSpansRef.current = Array.isArray(idbMasterSnapshot.spans)
               ? idbMasterSnapshot.spans
@@ -1155,6 +1207,9 @@ export default function App() {
       }
     };
 
+    const unsubOutbox = subscribeToOutboxStatus(setOutboxStatus);
+    const unsubDiagnostics = subscribeToSyncDiagnostics(setSyncDiagnostics);
+
     void hydrateFromIndexedDb();
     ensureAllGreenBaselineInCloud().catch((err) => {
       console.warn('[Baseline] Skip/retry:', err);
@@ -1164,141 +1219,344 @@ export default function App() {
     fetchRowTrees();
     fetchKmzHistory();
 
-    // 1. Subscribe to App State (deletion ledger & global settings)
+    // 1. Subscribe to App State (deletion ledger, master snapshot pointer & global settings)
     const unsubAppState = subscribeToAppState(
       (appState) => {
-        if (appState) {
-          setSystemMeta(appState);
-          if (appState.baselineAllGreenV1 === true) {
-            try {
-              localStorage.setItem('grow_baseline_all_green_v1', 'true');
-            } catch {}
-          }
-          const cloudDeletedPoles = Array.isArray(appState.deletedPoleIds)
-            ? appState.deletedPoleIds.map(id => (id || '').toLowerCase()).filter(Boolean)
-            : [];
-          deletedPoleIdsRef.current = new Set([
-            ...cloudDeletedPoles,
-            ...Array.from(localDeletedPoleIdsRef.current)
-          ]);
+        if (!appState) return;
+        cloudAppStateLoadedRef.current = true;
+        setSystemMeta(appState);
+        setIsCloudSyncing(true);
 
-          const cloudDeletedSpans = Array.isArray(appState.deletedSpanIds)
-            ? appState.deletedSpanIds.map(id => (id || '').toLowerCase()).filter(Boolean)
-            : [];
-          const mergedDeletedSpans = new Set([
-            ...cloudDeletedSpans,
-            ...Array.from(localDeletedSpanIdsRef.current)
-          ]);
-
-          // Do not let a stale cloud deletion ledger hide a span drawn more recently in localSpansRef
-          const appUpdatedMs = appState.lastUpdated ? Date.parse(appState.lastUpdated) : 0;
-          const allPolesForAlias = [...basePolesRef.current, ...cloudPolesRef.current, ...localPolesRef.current];
-          for (const ls of localSpansRef.current) {
-            const lsUpdatedMs = ls.updatedAt ? Date.parse(ls.updatedAt) : 0;
-            if (lsUpdatedMs >= appUpdatedMs) {
-              const findAliases = (idOrCode?: string) => {
-                const k = (idOrCode || '').trim().toLowerCase();
-                if (!k) return [];
-                const p = allPolesForAlias.find(
-                  item => item.id.trim().toLowerCase() === k || (item.code && item.code.trim().toLowerCase() === k)
-                );
-                return Array.from(new Set([k, p?.id?.trim().toLowerCase(), p?.code?.trim().toLowerCase()].filter(Boolean) as string[]));
-              };
-              const fromA = findAliases(ls.fromPoleId);
-              const toA = findAliases(ls.toPoleId);
-              if (ls.id) {
-                mergedDeletedSpans.delete(ls.id);
-                mergedDeletedSpans.delete(ls.id.toLowerCase());
-              }
-              for (const f of fromA) {
-                for (const t of toA) {
-                  const pair = f < t ? `${f}<->${t}` : `${t}<->${f}`;
-                  mergedDeletedSpans.delete(pair);
-                }
-              }
-            }
-          }
-          deletedSpanIdsRef.current = mergedDeletedSpans;
-
-          const localMasterUpdatedMs = masterUpdatedAtRef.current
-            ? Date.parse(masterUpdatedAtRef.current) || 0
-            : 0;
-          if (appState.masterName !== undefined && appUpdatedMs >= localMasterUpdatedMs) {
-            if (appState.masterName === '') {
-              masterClearedRef.current = true;
-              setIsMasterCleared(true);
-              masterNameRef.current = '';
-              setMasterName('');
-              basePolesRef.current = [];
-              baseSpansRef.current = [];
-              try {
-                localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'true');
-                localStorage.setItem(MASTER_NAME_STORAGE_KEY, '');
-              } catch {}
-            } else {
-              masterClearedRef.current = false;
-              setIsMasterCleared(false);
-              masterNameRef.current = appState.masterName;
-              setMasterName(appState.masterName);
-              try {
-                localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
-                localStorage.setItem(MASTER_NAME_STORAGE_KEY, appState.masterName);
-              } catch {}
-            }
-          }
-
-          if (appState.feederColors) {
-            try {
-              const parsed = JSON.parse(appState.feederColors);
-              setFeederColors(prev => ({ ...prev, ...parsed }));
-            } catch (e) {}
-          }
-          recomputeMergedState();
+        if (appState.baselineAllGreenV1 === true) {
+          safeLocalSet('grow_baseline_all_green_v1', 'true');
         }
+
+        const pendingIds = getPendingOutboxIds();
+
+        // Deleted Poles ledger
+        const cloudDeletedPoles = Array.isArray(appState.deletedPoleIds)
+          ? appState.deletedPoleIds.map((id) => (id || '').toLowerCase()).filter(Boolean)
+          : [];
+        const nextDeletedPoles = new Set([
+          ...cloudDeletedPoles,
+          ...Array.from(localDeletedPoleIdsRef.current)
+        ]);
+        for (const pendingId of pendingIds.poleSaveIds) {
+          nextDeletedPoles.delete(pendingId);
+        }
+        deletedPoleIdsRef.current = nextDeletedPoles;
+
+        // Deleted Spans ledger
+        const cloudDeletedSpans = Array.isArray(appState.deletedSpanIds)
+          ? appState.deletedSpanIds.map((id) => (id || '').toLowerCase()).filter(Boolean)
+          : [];
+        const mergedDeletedSpans = new Set([
+          ...cloudDeletedSpans,
+          ...Array.from(localDeletedSpanIdsRef.current)
+        ]);
+        for (const pendingId of pendingIds.spanSaveIds) {
+          mergedDeletedSpans.delete(pendingId);
+        }
+
+        const appUpdatedMs = safeParseTimestampMs(appState.lastUpdated);
+        const allPolesForAlias = [...basePolesRef.current, ...cloudPolesRef.current, ...localPolesRef.current];
+        for (const ls of localSpansRef.current) {
+          const lsUpdatedMs = safeParseTimestampMs(ls.updatedAt);
+          if (lsUpdatedMs >= appUpdatedMs) {
+            const findAliases = (idOrCode?: string) => {
+              const k = (idOrCode || '').trim().toLowerCase();
+              if (!k) return [];
+              const p = allPolesForAlias.find(
+                (item) => item.id.trim().toLowerCase() === k || (item.code && item.code.trim().toLowerCase() === k)
+              );
+              return Array.from(new Set([k, p?.id?.trim().toLowerCase(), p?.code?.trim().toLowerCase()].filter(Boolean) as string[]));
+            };
+            const fromA = findAliases(ls.fromPoleId);
+            const toA = findAliases(ls.toPoleId);
+            if (ls.id) {
+              mergedDeletedSpans.delete(ls.id);
+              mergedDeletedSpans.delete(ls.id.toLowerCase());
+            }
+            for (const f of fromA) {
+              for (const t of toA) {
+                const pair = f < t ? `${f}<->${t}` : `${t}<->${f}`;
+                mergedDeletedSpans.delete(pair);
+              }
+            }
+          }
+        }
+        deletedSpanIdsRef.current = mergedDeletedSpans;
+
+        // Cross-device Deleted Row Trees ledger (Form Peta Pohon / Konstruksi)
+        if (Array.isArray(appState.deletedRowTreeIds)) {
+          let changedTrees = false;
+          for (const id of appState.deletedRowTreeIds) {
+            if (id && !pendingIds.rowTreeSaveIds.has(id) && !deletedRowTreeIdsRef.current.has(id)) {
+              deletedRowTreeIdsRef.current.add(id);
+              changedTrees = true;
+            }
+          }
+          if (changedTrees) {
+            void persistCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current));
+            const filteredTrees = rowTreesRef.current.filter((t) => t?.id && !deletedRowTreeIdsRef.current.has(t.id));
+            if (filteredTrees.length !== rowTreesRef.current.length) {
+              rowTreesRef.current = filteredTrees;
+              setRowTrees(filteredTrees);
+              void persistCache(ROW_TREES_STORAGE_KEY, filteredTrees);
+            }
+          }
+        }
+
+        // Cross-device Deleted KMZ History ledger
+        if (Array.isArray(appState.deletedHistoryIds)) {
+          let changedHist = false;
+          for (const id of appState.deletedHistoryIds) {
+            if (id && !pendingIds.historySaveIds.has(id) && !deletedHistoryIdsRef.current.has(id)) {
+              deletedHistoryIdsRef.current.add(id);
+              changedHist = true;
+            }
+          }
+          if (changedHist) {
+            void persistCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+            setKmzUploadHistory((prev) => {
+              const next = prev.filter((item) => !deletedHistoryIdsRef.current.has(item.id));
+              void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
+              return next;
+            });
+          }
+        }
+
+        // Cross-device Master Data reconciliation (name, notes, cleared state, default restore, custom KMZ chunks)
+        const cloudMasterUpdatedMs = safeParseTimestampMs(appState.masterUpdatedAt || appState.lastUpdated);
+        const localMasterUpdatedMs = safeParseTimestampMs(masterUpdatedAtRef.current);
+        const hasCloudMasterMeta =
+          appState.masterMode !== undefined ||
+          appState.masterCleared !== undefined ||
+          appState.masterName !== undefined ||
+          appState.masterNotes !== undefined ||
+          appState.masterVersion !== undefined;
+
+        if (hasCloudMasterMeta && (cloudMasterUpdatedMs >= localMasterUpdatedMs || !localMasterUpdatedMs)) {
+          const isCloudCleared =
+            appState.masterMode === 'cleared' ||
+            appState.masterCleared === true ||
+            appState.masterName === '';
+
+          const resolvedUpdatedAt = appState.masterUpdatedAt || appState.lastUpdated || new Date().toISOString();
+
+          if (isCloudCleared) {
+            masterClearedRef.current = true;
+            masterModeRef.current = 'cleared';
+            loadedMasterVersionRef.current = '';
+            masterUpdatedAtRef.current = resolvedUpdatedAt;
+            masterClearedAtRef.current = appState.masterClearedAt || resolvedUpdatedAt;
+            setIsMasterCleared(true);
+            masterNameRef.current = '';
+            setMasterName('');
+            masterNotesRef.current = '';
+            setMasterNotes('');
+            basePolesRef.current = [];
+            baseSpansRef.current = [];
+            localPolesRef.current = [];
+            localSpansRef.current = [];
+            safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'true');
+            safeLocalSet(MASTER_MODE_STORAGE_KEY, 'cleared');
+            safeLocalSet(MASTER_VERSION_STORAGE_KEY, '');
+            safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, resolvedUpdatedAt);
+            safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, masterClearedAtRef.current);
+            safeLocalSet(MASTER_NAME_STORAGE_KEY, '');
+            safeLocalSet(MASTER_NOTES_STORAGE_KEY, '');
+            void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
+              poles: [],
+              spans: [],
+              masterName: '',
+              masterNotes: '',
+              masterCleared: true,
+              masterMode: 'cleared',
+              masterVersion: '',
+              updatedAt: resolvedUpdatedAt
+            } satisfies MasterSnapshotRecord);
+            setKmzUploadHistory((prev) => {
+              const next = mergeHistoryWithActiveMaster(prev, '', true, [], [], '');
+              void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
+              return next;
+            });
+          } else {
+            const nextName =
+              appState.masterName && appState.masterName.trim()
+                ? appState.masterName
+                : masterNameRef.current || DEFAULT_MASTER_NAME;
+            const nextNotes =
+              appState.masterNotes !== undefined ? appState.masterNotes : masterNotesRef.current;
+
+            masterClearedRef.current = false;
+            setIsMasterCleared(false);
+            masterClearedAtRef.current = '';
+            masterUpdatedAtRef.current = resolvedUpdatedAt;
+            masterNameRef.current = nextName;
+            setMasterName(nextName);
+            masterNotesRef.current = nextNotes;
+            setMasterNotes(nextNotes);
+            safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+            safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, '');
+            safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, resolvedUpdatedAt);
+            safeLocalSet(MASTER_NAME_STORAGE_KEY, nextName);
+            safeLocalSet(MASTER_NOTES_STORAGE_KEY, nextNotes);
+
+            if (appState.masterMode === 'custom' && appState.masterVersion) {
+              masterModeRef.current = 'custom';
+              safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
+              const targetVersion = appState.masterVersion;
+
+              if (
+                targetVersion !== loadedMasterVersionRef.current &&
+                fetchingMasterVersionRef.current !== targetVersion
+              ) {
+                fetchingMasterVersionRef.current = targetVersion;
+                void loadMasterSnapshotChunksFromCloud(
+                  targetVersion,
+                  appState.masterPolesChunkCount,
+                  appState.masterSpansChunkCount
+                ).then((chunkData) => {
+                  if (fetchingMasterVersionRef.current === targetVersion) {
+                    fetchingMasterVersionRef.current = '';
+                  }
+                  if (cancelled || !chunkData || chunkData.poles.length === 0) return;
+                  basePolesRef.current = chunkData.poles;
+                  baseSpansRef.current = chunkData.spans;
+                  loadedMasterVersionRef.current = targetVersion;
+                  safeLocalSet(MASTER_VERSION_STORAGE_KEY, targetVersion);
+                  void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
+                    poles: chunkData.poles,
+                    spans: chunkData.spans,
+                    masterName: masterNameRef.current,
+                    masterNotes: masterNotesRef.current,
+                    masterCleared: false,
+                    masterMode: 'custom',
+                    masterVersion: targetVersion,
+                    updatedAt: masterUpdatedAtRef.current
+                  } satisfies MasterSnapshotRecord);
+                  setKmzUploadHistory((prev) => {
+                    const next = mergeHistoryWithActiveMaster(
+                      prev,
+                      masterNameRef.current,
+                      false,
+                      basePolesRef.current,
+                      baseSpansRef.current,
+                      masterNotesRef.current
+                    );
+                    void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
+                    return next;
+                  });
+                  recomputeMergedState();
+                });
+              }
+            } else if (appState.masterMode === 'default') {
+              masterModeRef.current = 'default';
+              safeLocalSet(MASTER_MODE_STORAGE_KEY, 'default');
+              if (loadedMasterVersionRef.current !== '' || basePolesRef.current.length === 0) {
+                basePolesRef.current = [...INITIAL_POLES];
+                baseSpansRef.current = [...INITIAL_SPANS];
+                loadedMasterVersionRef.current = '';
+                safeLocalSet(MASTER_VERSION_STORAGE_KEY, '');
+                void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
+                  poles: basePolesRef.current,
+                  spans: baseSpansRef.current,
+                  masterName: nextName,
+                  masterNotes: nextNotes,
+                  masterCleared: false,
+                  masterMode: 'default',
+                  masterVersion: '',
+                  updatedAt: resolvedUpdatedAt
+                } satisfies MasterSnapshotRecord);
+              }
+            }
+
+            setKmzUploadHistory((prev) => {
+              const next = mergeHistoryWithActiveMaster(
+                prev,
+                nextName,
+                false,
+                basePolesRef.current,
+                baseSpansRef.current,
+                nextNotes
+              );
+              void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
+              return next;
+            });
+          }
+        }
+
+        if (appState.feederColors) {
+          try {
+            const parsed = JSON.parse(appState.feederColors);
+            setFeederColors((prev) => ({ ...prev, ...parsed }));
+          } catch {}
+        }
+        recomputeMergedState();
       },
       () => {
         setIsCloudSyncing(false);
       }
     );
 
-    // 2. Subscribe to Real-Time Cloud Poles (updated or created on Vercel or AI Studio)
-    const unsubPoles = subscribeToPoles((cloudPoles) => {
-      cloudPolesRef.current = cloudPoles || [];
-      recomputeMergedState();
-      setIsCloudSyncing(true);
-    }, () => {
-      setIsCloudSyncing(false);
-    });
+    // 2. Subscribe to Real-Time Cloud Poles (updated or created on any device)
+    const unsubPoles = subscribeToPoles(
+      (cloudPoles) => {
+        cloudPolesRef.current = cloudPoles || [];
+        recomputeMergedState();
+        setIsCloudSyncing(true);
+      },
+      () => {
+        setIsCloudSyncing(false);
+      }
+    );
 
-    // 3. Subscribe to Real-Time Cloud Cable Spans (tarik kabel, ubah kondisi di Vercel atau AI Studio)
-    const unsubSpans = subscribeToSpans((cloudSpans) => {
-      cloudSpansRef.current = cloudSpans || [];
-      recomputeMergedState();
-      setIsCloudSyncing(true);
-    }, () => {
-      setIsCloudSyncing(false);
-    });
+    // 3. Subscribe to Real-Time Cloud Cable Spans
+    const unsubSpans = subscribeToSpans(
+      (cloudSpans) => {
+        cloudSpansRef.current = cloudSpans || [];
+        recomputeMergedState();
+        setIsCloudSyncing(true);
+      },
+      () => {
+        setIsCloudSyncing(false);
+      }
+    );
 
     // 4. Subscribe to Real-Time Work Orders (SPK)
     const unsubSpks = subscribeToSpks(
-      (cloudSpks) => {
-        const list = cloudSpks || [];
-        setSpks(list);
-        try {
-          localStorage.setItem('grow_spks_cache', JSON.stringify(list));
-        } catch {}
+      (cloudSpks, meta) => {
+        cloudSpksLoadedRef.current = true;
+        const incomingList = cloudSpks || [];
+        const pendingIds = getPendingOutboxIds();
+        setSpks((prev) => {
+          if (meta?.fromCache && incomingList.length === 0 && prev.length > 0) {
+            return prev;
+          }
+          const cloudIdSet = new Set(incomingList.map((s) => s.id));
+          const pendingLocal = prev.filter((s) => pendingIds.spkSaveIds.has(s.id) && !cloudIdSet.has(s.id));
+          const merged = [...pendingLocal, ...incomingList];
+          safeLocalSet('grow_spks_cache', JSON.stringify(merged));
+          return merged;
+        });
       },
       () => {
         setIsCloudSyncing(false);
       }
     );
 
-    // 5. Subscribe to Real-Time ROW Tree Inspections (Form Peta Pohon)
+    // 5. Subscribe to Real-Time ROW Tree & Konstruksi Inspections (Form Peta Pohon)
     const unsubRowTrees = subscribeToRowTrees(
-      (cloudTrees) => {
+      (cloudTrees, meta) => {
+        const incoming = cloudTrees || [];
+        const pendingIds = getPendingOutboxIds();
+        const baseLocal = meta?.fromCache
+          ? rowTreesRef.current
+          : rowTreesRef.current.filter((t) => Boolean(t?.id && pendingIds.rowTreeSaveIds.has(t.id)));
         const merged = mergeRowTreesLists(
-          rowTreesRef.current,
-          cloudTrees || [],
+          baseLocal,
+          incoming,
           deletedRowTreeIdsRef.current
         );
         rowTreesRef.current = merged;
@@ -1312,11 +1570,17 @@ export default function App() {
 
     // 6. Subscribe to Real-Time KMZ/KML Upload History
     const unsubKmzHistory = subscribeToKmzUploadHistory(
-      (cloudHistory) => {
+      (cloudHistory, meta) => {
+        const incoming = cloudHistory || [];
+        const pendingIds = getPendingOutboxIds();
         setKmzUploadHistory((prev) => {
-          const cloudIds = new Set((cloudHistory || []).map((c) => c.id));
-          const localOnly = prev.filter((item) => !cloudIds.has(item.id));
-          const combined = [...(cloudHistory || []), ...localOnly];
+          const cloudIds = new Set(incoming.map((c) => c.id));
+          const localOnly = prev.filter(
+            (item) =>
+              !cloudIds.has(item.id) &&
+              (meta?.fromCache || pendingIds.historySaveIds.has(item.id) || item.importMode === 'master')
+          );
+          const combined = [...incoming, ...localOnly];
           const next = mergeHistoryWithActiveMaster(
             combined,
             masterNameRef.current,
@@ -1336,6 +1600,8 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      unsubOutbox();
+      unsubDiagnostics();
       unsubAppState();
       unsubPoles();
       unsubSpans();
@@ -1352,8 +1618,10 @@ export default function App() {
       createdAt: tree.createdAt || nowIso,
       updatedAt: nowIso
     };
+    let removedFromDeleted = false;
     if (stampedTree.id && deletedRowTreeIdsRef.current.has(stampedTree.id)) {
       deletedRowTreeIdsRef.current.delete(stampedTree.id);
+      removedFromDeleted = true;
       void persistCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current));
     }
     const exists = rowTreesRef.current.some((t) => t.id === stampedTree.id);
@@ -1371,9 +1639,21 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    void saveRowTreeToCloud(stampedTree).catch((err) => {
-      console.error('Error saving ROW tree to Cloud Firestore:', err);
+    void executeWithOutbox({
+      key: `tree:${stampedTree.id}`,
+      type: 'saveRowTree',
+      payload: stampedTree
     });
+
+    if (removedFromDeleted) {
+      void executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current)
+        }
+      });
+    }
   };
 
   const handleDeleteRowTree = async (treeId: string) => {
@@ -1393,9 +1673,21 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    void deleteRowTreeFromCloud(treeId).catch((err) => {
-      console.error('Error deleting ROW tree from Cloud Firestore:', err);
-    });
+    void Promise.allSettled([
+      executeWithOutbox({
+        key: `treeDel:${treeId}`,
+        type: 'deleteRowTree',
+        payload: { id: treeId }
+      }),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current),
+          lastAction: `Hapus titik ROW/Konstruksi (${treeId})`
+        }
+      })
+    ]);
   };
 
   // Handlers with Two-Way Real-time Cloud Synchronization
@@ -1422,8 +1714,12 @@ export default function App() {
       let restoredSpans = shouldResetDefault || baseSpansRef.current.length === 0 ? [...INITIAL_SPANS] : [...baseSpansRef.current];
       let restoredName = shouldResetDefault ? DEFAULT_MASTER_NAME : masterNameRef.current || DEFAULT_MASTER_NAME;
       let restoredNotes = shouldResetDefault ? DEFAULT_MASTER_NOTES : masterNotesRef.current || DEFAULT_MASTER_NOTES;
+      const nextMode: 'default' | 'custom' = shouldResetDefault ? 'default' : masterModeRef.current === 'custom' ? 'custom' : 'default';
+      const nextVersion = shouldResetDefault ? '' : loadedMasterVersionRef.current;
 
       masterClearedRef.current = false;
+      masterModeRef.current = nextMode;
+      loadedMasterVersionRef.current = nextVersion;
       setIsMasterCleared(false);
       masterClearedAtRef.current = '';
       masterUpdatedAtRef.current = nowIso;
@@ -1432,13 +1728,13 @@ export default function App() {
       masterNotesRef.current = restoredNotes;
       setMasterNotes(restoredNotes);
 
-      try {
-        localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
-        localStorage.setItem(MASTER_CLEARED_AT_STORAGE_KEY, '');
-        localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
-        localStorage.setItem(MASTER_NAME_STORAGE_KEY, restoredName);
-        localStorage.setItem(MASTER_NOTES_STORAGE_KEY, restoredNotes);
-      } catch {}
+      safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+      safeLocalSet(MASTER_MODE_STORAGE_KEY, nextMode);
+      safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextVersion);
+      safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, '');
+      safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+      safeLocalSet(MASTER_NAME_STORAGE_KEY, restoredName);
+      safeLocalSet(MASTER_NOTES_STORAGE_KEY, restoredNotes);
 
       basePolesRef.current = restoredPoles;
       baseSpansRef.current = restoredSpans;
@@ -1451,12 +1747,17 @@ export default function App() {
         masterName: restoredName,
         masterNotes: restoredNotes,
         masterCleared: false,
+        masterMode: nextMode,
+        masterVersion: nextVersion,
         updatedAt: nowIso
       } satisfies MasterSnapshotRecord);
 
       setPoles(restoredPoles);
       setSpans(restoredSpans);
-      setSpks([]);
+      if (shouldResetDefault) {
+        setSpks([]);
+        safeLocalSet('grow_spks_cache', JSON.stringify([]));
+      }
 
       const masterHistoryRecord = buildMasterHistoryRecord(
         restoredName,
@@ -1474,7 +1775,7 @@ export default function App() {
         return next;
       });
 
-      await Promise.allSettled([
+      const cloudTasks: Promise<unknown>[] = [
         fetch('/api/master/restore', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1484,23 +1785,69 @@ export default function App() {
           .then(async (res) => {
             if (res.ok) {
               const data = await res.json();
-              if (Array.isArray(data.poles) && data.poles.length > 0) {
+              if (Array.isArray(data.poles) && data.poles.length > 0 && !cloudAppStateLoadedRef.current) {
                 basePolesRef.current = data.poles;
                 baseSpansRef.current = Array.isArray(data.spans) ? data.spans : [];
                 recomputeMergedState();
               }
             }
           })
-          .catch(() => {}),
-        saveAppStateToCloud({
-          masterName: restoredName,
-          deletedPoleIds: [],
-          deletedSpanIds: []
-        }).catch(() => {}),
-        saveKmzUploadHistoryToCloud(masterHistoryRecord).catch(() => {}),
-        ensureAllGreenBaselineInCloud(true).catch(() => {})
-      ]);
+          .catch(() => {})
+      ];
 
+      if (shouldResetDefault) {
+        cloudTasks.push(
+          executeWithOutbox({
+            key: 'clear_poles',
+            type: 'clearCollection',
+            payload: { collectionName: 'poles' }
+          }),
+          executeWithOutbox({
+            key: 'clear_spans',
+            type: 'clearCollection',
+            payload: { collectionName: 'spans' }
+          }),
+          executeWithOutbox({
+            key: 'clear_spks',
+            type: 'clearCollection',
+            payload: { collectionName: 'spks' }
+          }),
+          executeWithOutbox({
+            key: 'clear_master_chunks',
+            type: 'clearCollection',
+            payload: { collectionName: 'master_chunks' }
+          }),
+          ensureAllGreenBaselineInCloud(true).catch(() => {})
+        );
+      }
+
+      cloudTasks.push(
+        executeWithOutbox({
+          key: 'appState',
+          type: 'saveAppState',
+          payload: {
+            masterMode: nextMode,
+            masterVersion: nextVersion,
+            masterCleared: false,
+            masterClearedAt: '',
+            masterUpdatedAt: nowIso,
+            masterName: restoredName,
+            masterNotes: restoredNotes,
+            deletedPoleIds: [],
+            deletedSpanIds: [],
+            deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+            baselineAllGreenV1: true,
+            lastAction: shouldResetDefault ? 'Pulihkan Master Data Bawaan' : `Pulihkan Master Data (${restoredName})`
+          }
+        }),
+        executeWithOutbox({
+          key: `hist:${masterHistoryRecord.id}`,
+          type: 'saveKmzHistory',
+          payload: masterHistoryRecord
+        })
+      );
+
+      await Promise.allSettled(cloudTasks);
       handleSelectTab('map');
     } catch (err) {
       console.error('Error restoring master data:', err);
@@ -1521,12 +1868,10 @@ export default function App() {
     masterNotesRef.current = trimmedNotes;
     setMasterNotes(trimmedNotes);
 
-    try {
-      localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
-      localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
-      localStorage.setItem(MASTER_NAME_STORAGE_KEY, trimmedName);
-      localStorage.setItem(MASTER_NOTES_STORAGE_KEY, trimmedNotes);
-    } catch {}
+    safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+    safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+    safeLocalSet(MASTER_NAME_STORAGE_KEY, trimmedName);
+    safeLocalSet(MASTER_NOTES_STORAGE_KEY, trimmedNotes);
 
     void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
       poles: basePolesRef.current,
@@ -1534,33 +1879,35 @@ export default function App() {
       masterName: trimmedName,
       masterNotes: trimmedNotes,
       masterCleared: false,
+      masterMode: masterModeRef.current === 'cleared' ? 'default' : masterModeRef.current,
+      masterVersion: loadedMasterVersionRef.current,
       updatedAt: nowIso
     } satisfies MasterSnapshotRecord);
 
-    let updatedMasterRecord: KmzUploadHistoryRecord | null = null;
-    setKmzUploadHistory((prev) => {
-      const existingMasterIdx = prev.findIndex((item) => item.importMode === 'master');
-      let next: KmzUploadHistoryRecord[];
-      if (existingMasterIdx !== -1) {
-        const updated = {
-          ...prev[existingMasterIdx],
+    const existingMasterRecord = kmzUploadHistory.find((item) => item.importMode === 'master');
+    const updatedMasterRecord: KmzUploadHistoryRecord = existingMasterRecord
+      ? {
+          ...existingMasterRecord,
           fileName: trimmedName,
           notes: trimmedNotes
-        };
-        updatedMasterRecord = updated;
-        next = prev.map((item, idx) => (idx === existingMasterIdx ? updated : item));
-      } else {
-        const created = buildMasterHistoryRecord(
-          trimmedName,
-          poles,
-          spans,
-          trimmedNotes
-        );
-        updatedMasterRecord = created;
-        deletedHistoryIdsRef.current.delete(created.id);
-        void persistCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
-        next = [created, ...prev];
-      }
+        }
+      : buildMasterHistoryRecord(trimmedName, poles, spans, trimmedNotes);
+
+    if (!existingMasterRecord) {
+      deletedHistoryIdsRef.current.delete(updatedMasterRecord.id);
+      void persistCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
+    }
+
+    setKmzUploadHistory((prev) => {
+      const existingMasterIdx = prev.findIndex((item) => item.importMode === 'master');
+      const next =
+        existingMasterIdx !== -1
+          ? prev.map((item, idx) =>
+              idx === existingMasterIdx
+                ? { ...item, fileName: trimmedName, notes: trimmedNotes }
+                : item
+            )
+          : [updatedMasterRecord, ...prev];
       void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
       return next;
     });
@@ -1572,21 +1919,33 @@ export default function App() {
         body: JSON.stringify({ masterName: trimmedName, masterNotes: trimmedNotes }),
         keepalive: true
       }).catch(() => {}),
-      saveAppStateToCloud({
-        masterName: trimmedName
-      }).catch(() => {}),
-      updatedMasterRecord
-        ? saveKmzUploadHistoryToCloud(updatedMasterRecord).catch(() => {})
-        : Promise.resolve()
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          masterName: trimmedName,
+          masterNotes: trimmedNotes,
+          masterMode: masterModeRef.current === 'cleared' ? 'default' : masterModeRef.current,
+          masterCleared: false,
+          masterUpdatedAt: nowIso,
+          deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+          lastAction: `Perbarui Master Data (${trimmedName})`
+        }
+      }),
+      executeWithOutbox({
+        key: `hist:${updatedMasterRecord.id}`,
+        type: 'saveKmzHistory',
+        payload: updatedMasterRecord
+      })
     ]);
   };
 
   const handleDeleteMasterData = async () => {
     const nowIso = new Date().toISOString();
-    const knownCloudPoleIds = cloudPolesRef.current.map((p) => p.id).filter(Boolean);
-    const knownCloudSpanIds = cloudSpansRef.current.map((s) => s.id).filter(Boolean);
 
     masterClearedRef.current = true;
+    masterModeRef.current = 'cleared';
+    loadedMasterVersionRef.current = '';
     setIsMasterCleared(true);
     masterClearedAtRef.current = nowIso;
     masterUpdatedAtRef.current = nowIso;
@@ -1606,13 +1965,14 @@ export default function App() {
     localDeletedPoleIdsRef.current.clear();
     localDeletedSpanIdsRef.current.clear();
 
-    try {
-      localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'true');
-      localStorage.setItem(MASTER_CLEARED_AT_STORAGE_KEY, nowIso);
-      localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
-      localStorage.setItem(MASTER_NAME_STORAGE_KEY, '');
-      localStorage.setItem(MASTER_NOTES_STORAGE_KEY, '');
-    } catch {}
+    safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'true');
+    safeLocalSet(MASTER_MODE_STORAGE_KEY, 'cleared');
+    safeLocalSet(MASTER_VERSION_STORAGE_KEY, '');
+    safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, nowIso);
+    safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+    safeLocalSet(MASTER_NAME_STORAGE_KEY, '');
+    safeLocalSet(MASTER_NOTES_STORAGE_KEY, '');
+
     void persistCache(LOCAL_POLES_STORAGE_KEY, []);
     void persistCache(LOCAL_SPANS_STORAGE_KEY, []);
     void persistCache(DELETED_POLES_STORAGE_KEY, []);
@@ -1623,6 +1983,8 @@ export default function App() {
       masterName: '',
       masterNotes: '',
       masterCleared: true,
+      masterMode: 'cleared',
+      masterVersion: '',
       updatedAt: nowIso
     } satisfies MasterSnapshotRecord);
 
@@ -1648,7 +2010,6 @@ export default function App() {
       return next;
     });
 
-    // Wait briefly only for fast localhost Express server persistence; run cloud deletes asynchronously
     await Promise.race([
       fetch('/api/master', {
         method: 'DELETE',
@@ -1658,21 +2019,52 @@ export default function App() {
     ]);
 
     void Promise.allSettled([
-      saveAppStateToCloud({
-        masterName: '',
-        deletedPoleIds: [],
-        deletedSpanIds: []
-      }).catch(() => {}),
-      deletePolesBatchFromCloud(knownCloudPoleIds).catch(() => {}),
-      deleteSpansBatchFromCloud(knownCloudSpanIds).catch(() => {}),
+      executeWithOutbox({
+        key: 'clear_poles',
+        type: 'clearCollection',
+        payload: { collectionName: 'poles' }
+      }),
+      executeWithOutbox({
+        key: 'clear_spans',
+        type: 'clearCollection',
+        payload: { collectionName: 'spans' }
+      }),
+      executeWithOutbox({
+        key: 'clear_master_chunks',
+        type: 'clearCollection',
+        payload: { collectionName: 'master_chunks' }
+      }),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          masterMode: 'cleared',
+          masterVersion: '',
+          masterCleared: true,
+          masterClearedAt: nowIso,
+          masterUpdatedAt: nowIso,
+          masterName: '',
+          masterNotes: '',
+          masterPolesChunkCount: 0,
+          masterSpansChunkCount: 0,
+          deletedPoleIds: [],
+          deletedSpanIds: [],
+          deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+          lastAction: 'Hapus Master Data'
+        }
+      }),
       ...Array.from(new Set(masterHistoryIds)).map((id) =>
-        deleteKmzUploadHistoryFromCloud(id).catch(() => {})
+        executeWithOutbox({
+          key: `histDel:${id}`,
+          type: 'deleteKmzHistory',
+          payload: { id }
+        })
       )
     ]);
   };
 
   const recordKmzUploadHistory = useCallback(async (record: KmzUploadHistoryRecord) => {
-    deletedHistoryIdsRef.current.delete(record.id);
+    const wasDeleted = deletedHistoryIdsRef.current.delete(record.id);
     void persistCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current));
 
     setKmzUploadHistory((prev) => {
@@ -1688,10 +2080,18 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    try {
-      await saveKmzUploadHistoryToCloud(record);
-    } catch (err) {
-      console.error('Error saving KMZ upload history to Cloud Firestore:', err);
+    await executeWithOutbox({
+      key: `hist:${record.id}`,
+      type: 'saveKmzHistory',
+      payload: record
+    });
+
+    if (wasDeleted) {
+      void executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: { deletedHistoryIds: Array.from(deletedHistoryIdsRef.current) }
+      });
     }
   }, []);
 
@@ -1743,8 +2143,10 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    void saveKmzUploadHistoryToCloud(updatedRecord).catch((err) => {
-      console.error('Error updating KMZ upload history in Cloud Firestore:', err);
+    void executeWithOutbox({
+      key: `hist:${updatedRecord.id}`,
+      type: 'saveKmzHistory',
+      payload: updatedRecord
     });
   };
 
@@ -1782,7 +2184,7 @@ export default function App() {
     // 2. If deleting a Pohon ROW or Titik Lokasi Konstruksi file, immediately remove all imported entries belonging to that file
     if (targetItem?.targetType === 'pohon' || targetItem?.targetType === 'konstruksi') {
       const linkedTreeIdSet = new Set(linked?.treeIds || []);
-      const uploadedMs = targetItem.uploadedAt ? Date.parse(targetItem.uploadedAt) : NaN;
+      const uploadedMs = safeParseTimestampMs(targetItem.uploadedAt) || NaN;
       const feederSummary = targetItem.feederSummary || '';
       const feederTokens = feederSummary
         .split(',')
@@ -1811,7 +2213,7 @@ export default function App() {
 
         // Fallback matching for older uploaded KMZ files whose notes might have been truncated/edited
         const kmzTsMatch = /^(?:TREE|KONST)-KMZ-(\d+)-/.exec(t.id);
-        const treeMs = kmzTsMatch ? Number(kmzTsMatch[1]) : Date.parse(t.createdAt || t.waktu || '');
+        const treeMs = kmzTsMatch ? Number(kmzTsMatch[1]) : safeParseTimestampMs(t.createdAt || t.waktu);
         const hasDifferentExplicitFile = /(?:file:|diimpor dari)\s+[^\n·]+\.(?:kmz|kml)/i.test(
           t.catatan || ''
         );
@@ -1861,12 +2263,31 @@ export default function App() {
         void persistCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
       }
 
-      void Promise.allSettled([
-        deleteKmzUploadHistoryFromCloud(historyId).catch(() => {}),
-        matchedTreeIds.length > 0
-          ? deleteRowTreesBatchFromCloud(matchedTreeIds).catch(() => {})
-          : Promise.resolve()
-      ]);
+      const deleteTasks: Promise<unknown>[] = [
+        executeWithOutbox({
+          key: `histDel:${historyId}`,
+          type: 'deleteKmzHistory',
+          payload: { id: historyId }
+        }),
+        executeWithOutbox({
+          key: 'appState',
+          type: 'saveAppState',
+          payload: {
+            deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+            deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current)
+          }
+        })
+      ];
+      for (let i = 0; i < matchedTreeIds.length; i += 250) {
+        deleteTasks.push(
+          executeWithOutbox({
+            key: `treesDelBatch:${historyId}:${i}`,
+            type: 'deleteRowTreesBatch',
+            payload: matchedTreeIds.slice(i, i + 250)
+          })
+        );
+      }
+      void Promise.allSettled(deleteTasks);
       return;
     }
 
@@ -1982,21 +2403,41 @@ export default function App() {
         new Promise((resolve) => setTimeout(resolve, 400))
       ]);
 
-      void Promise.allSettled([
-        deleteKmzUploadHistoryFromCloud(historyId).catch(() => {}),
-        matchedPoleIds.length > 0
-          ? deletePolesBatchFromCloud(matchedPoleIds).catch(() => {})
-          : Promise.resolve(),
-        matchedSpanIds.length > 0
-          ? deleteSpansBatchFromCloud(matchedSpanIds).catch(() => {})
-          : Promise.resolve(),
-        matchedPoleIds.length > 0 || matchedSpanIds.length > 0
-          ? saveAppStateToCloud({
-              deletedPoleIds: Array.from(deletedPoleIdsRef.current),
-              deletedSpanIds: Array.from(deletedSpanIdsRef.current)
-            }).catch(() => {})
-          : Promise.resolve()
-      ]);
+      const gabungDeleteTasks: Promise<unknown>[] = [
+        executeWithOutbox({
+          key: `histDel:${historyId}`,
+          type: 'deleteKmzHistory',
+          payload: { id: historyId }
+        }),
+        executeWithOutbox({
+          key: 'appState',
+          type: 'saveAppState',
+          payload: {
+            deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+            deletedPoleIds: Array.from(deletedPoleIdsRef.current),
+            deletedSpanIds: Array.from(deletedSpanIdsRef.current)
+          }
+        })
+      ];
+      for (let i = 0; i < matchedPoleIds.length; i += 250) {
+        gabungDeleteTasks.push(
+          executeWithOutbox({
+            key: `polesDelBatch:${historyId}:${i}`,
+            type: 'deletePolesBatch',
+            payload: matchedPoleIds.slice(i, i + 250)
+          })
+        );
+      }
+      for (let i = 0; i < matchedSpanIds.length; i += 250) {
+        gabungDeleteTasks.push(
+          executeWithOutbox({
+            key: `spansDelBatch:${historyId}:${i}`,
+            type: 'deleteSpansBatch',
+            payload: matchedSpanIds.slice(i, i + 250)
+          })
+        );
+      }
+      void Promise.allSettled(gabungDeleteTasks);
       return;
     }
 
@@ -2005,9 +2446,20 @@ export default function App() {
       void persistCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current);
     }
 
-    void deleteKmzUploadHistoryFromCloud(historyId).catch((err) => {
-      console.error('Error deleting KMZ upload history from Cloud Firestore:', err);
-    });
+    void Promise.allSettled([
+      executeWithOutbox({
+        key: `histDel:${historyId}`,
+        type: 'deleteKmzHistory',
+        payload: { id: historyId }
+      }),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          deletedHistoryIds: Array.from(deletedHistoryIdsRef.current)
+        }
+      })
+    ]);
   };
 
   const handleImportKmzPoles = async (
@@ -2032,9 +2484,15 @@ export default function App() {
       }));
 
       const storagePromises: Promise<unknown>[] = [];
+      const cloudSyncTasks: Promise<unknown>[] = [];
 
       if (replaceExisting) {
+        const nextMasterVersion = `mv_${Date.now()}`;
+        const customNotes = 'Master Data Diunggah Manual (.KMZ/.KML)';
+
         masterClearedRef.current = false;
+        masterModeRef.current = 'custom';
+        loadedMasterVersionRef.current = nextMasterVersion;
         setIsMasterCleared(false);
         masterClearedAtRef.current = '';
         masterUpdatedAtRef.current = nowIso;
@@ -2058,35 +2516,42 @@ export default function App() {
 
         masterNameRef.current = nextMasterFileName;
         setMasterName(nextMasterFileName);
-        masterNotesRef.current = 'Master Data Diunggah Manual (.KMZ/.KML)';
-        setMasterNotes('Master Data Diunggah Manual (.KMZ/.KML)');
+        masterNotesRef.current = customNotes;
+        setMasterNotes(customNotes);
 
-        try {
-          localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
-          localStorage.setItem(MASTER_CLEARED_AT_STORAGE_KEY, '');
-          localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
-          localStorage.setItem(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
-          localStorage.setItem(MASTER_NOTES_STORAGE_KEY, 'Master Data Diunggah Manual (.KMZ/.KML)');
-        } catch {}
+        safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+        safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
+        safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextMasterVersion);
+        safeLocalSet(MASTER_CLEARED_AT_STORAGE_KEY, '');
+        safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+        safeLocalSet(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
+        safeLocalSet(MASTER_NOTES_STORAGE_KEY, customNotes);
 
         storagePromises.push(
           idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
             poles: stampedPoles,
             spans: stampedSpans,
             masterName: nextMasterFileName,
-            masterNotes: 'Master Data Diunggah Manual (.KMZ/.KML)',
+            masterNotes: customNotes,
             masterCleared: false,
+            masterMode: 'custom',
+            masterVersion: nextMasterVersion,
             updatedAt: nowIso
           } satisfies MasterSnapshotRecord)
         );
 
-        // Remove previous master history entry if replacing master data
         const oldMasterIds = kmzUploadHistory
           .filter((item) => item.importMode === 'master')
           .map((item) => item.id);
         for (const id of oldMasterIds) {
           deletedHistoryIdsRef.current.add(id);
-          deleteKmzUploadHistoryFromCloud(id).catch(() => {});
+          cloudSyncTasks.push(
+            executeWithOutbox({
+              key: `histDel:${id}`,
+              type: 'deleteKmzHistory',
+              payload: { id }
+            })
+          );
         }
         storagePromises.push(
           persistCache(DELETED_HISTORY_IDS_STORAGE_KEY, Array.from(deletedHistoryIdsRef.current))
@@ -2096,18 +2561,65 @@ export default function App() {
           void persistCache(KMZ_HISTORY_STORAGE_KEY, next);
           return next;
         });
+
+        // Order matters: clear old deltas/chunks -> upload complete chunked custom master -> publish pointer in appState
+        cloudSyncTasks.push(
+          (async () => {
+            await executeWithOutbox({
+              key: 'clear_poles',
+              type: 'clearCollection',
+              payload: { collectionName: 'poles' }
+            });
+            await executeWithOutbox({
+              key: 'clear_spans',
+              type: 'clearCollection',
+              payload: { collectionName: 'spans' }
+            });
+            await executeWithOutbox({
+              key: 'clear_master_chunks',
+              type: 'clearCollection',
+              payload: { collectionName: 'master_chunks' }
+            });
+            await executeWithOutbox({
+              key: 'masterSnapshot',
+              type: 'saveMasterSnapshot',
+              payload: {
+                version: nextMasterVersion,
+                poles: stampedPoles,
+                spans: stampedSpans
+              }
+            });
+            await executeWithOutbox({
+              key: 'appState',
+              type: 'saveAppState',
+              payload: {
+                masterMode: 'custom',
+                masterVersion: nextMasterVersion,
+                masterCleared: false,
+                masterClearedAt: '',
+                masterUpdatedAt: nowIso,
+                masterName: nextMasterFileName,
+                masterNotes: customNotes,
+                deletedPoleIds: [],
+                deletedSpanIds: [],
+                deletedHistoryIds: Array.from(deletedHistoryIdsRef.current),
+                lastAction: `Unggah Master KMZ: ${nextMasterFileName} (${stampedPoles.length} tiang)`
+              }
+            });
+          })()
+        );
       } else {
         if (masterClearedRef.current) {
           masterClearedRef.current = false;
+          masterModeRef.current = 'custom';
           setIsMasterCleared(false);
           masterUpdatedAtRef.current = nowIso;
           masterNameRef.current = nextMasterFileName;
           setMasterName(nextMasterFileName);
-          try {
-            localStorage.setItem(MASTER_CLEARED_STORAGE_KEY, 'false');
-            localStorage.setItem(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
-            localStorage.setItem(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
-          } catch {}
+          safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+          safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
+          safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+          safeLocalSet(MASTER_NAME_STORAGE_KEY, nextMasterFileName);
         }
         for (const p of stampedPoles) {
           if (p.id) {
@@ -2145,8 +2657,6 @@ export default function App() {
           persistCache(HISTORY_LINKED_ITEMS_STORAGE_KEY, historyLinkedItemsRef.current)
         );
 
-        // Persist imported gabung poles & spans to localPolesRef / localSpansRef (IndexedDB + localStorage)
-        // so they reliably survive browser refresh & logout even without Express backend or when Firestore quota is hit
         localPolesRef.current = mergePoleLists(
           stampedPoles,
           localPolesRef.current,
@@ -2161,31 +2671,36 @@ export default function App() {
         storagePromises.push(persistCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current));
 
         recomputeMergedState();
-      }
 
-      // Persist all poles carrying evidence photos plus up to 500 poles/spans to Cloud Firestore
-      const polesWithPhotos = stampedPoles.filter(
-        (p) => Boolean(p.photoUrl) || (Array.isArray(p.photos) && p.photos.length > 0)
-      );
-      const polesWithoutPhotos = stampedPoles.filter(
-        (p) => !p.photoUrl && (!Array.isArray(p.photos) || p.photos.length === 0)
-      );
-      const polesToSync = [
-        ...polesWithPhotos,
-        ...polesWithoutPhotos.slice(0, Math.max(0, 500 - polesWithPhotos.length))
-      ];
-      const cloudSyncTasks: Promise<unknown>[] = [];
-      if (polesToSync.length > 0) {
+        // Sync ALL merged poles and spans (no 500-item cap) via outbox batches
+        for (let i = 0; i < stampedPoles.length; i += 200) {
+          cloudSyncTasks.push(
+            executeWithOutbox({
+              key: `gabungPoles:${historyId}:${i}`,
+              type: 'savePolesBatch',
+              payload: stampedPoles.slice(i, i + 200)
+            })
+          );
+        }
+        for (let i = 0; i < stampedSpans.length; i += 200) {
+          cloudSyncTasks.push(
+            executeWithOutbox({
+              key: `gabungSpans:${historyId}:${i}`,
+              type: 'saveSpansBatch',
+              payload: stampedSpans.slice(i, i + 200)
+            })
+          );
+        }
         cloudSyncTasks.push(
-          savePolesBatchToCloud(polesToSync).catch((err) => {
-            console.error('Error batch saving KMZ poles to Cloud Firestore:', err);
-          })
-        );
-      }
-      if (stampedSpans.length > 0) {
-        cloudSyncTasks.push(
-          saveSpansBatchToCloud(stampedSpans.slice(0, 500)).catch((err) => {
-            console.error('Error batch saving KMZ spans to Cloud Firestore:', err);
+          executeWithOutbox({
+            key: 'appState',
+            type: 'saveAppState',
+            payload: {
+              deletedPoleIds: Array.from(deletedPoleIdsRef.current),
+              deletedSpanIds: Array.from(deletedSpanIdsRef.current),
+              masterCleared: false,
+              lastAction: `Gabung KMZ Tiang: ${nextMasterFileName} (+${stampedPoles.length} tiang)`
+            }
           })
         );
       }
@@ -2203,16 +2718,6 @@ export default function App() {
         }),
         keepalive: true
       }).catch(() => {});
-
-      if (replaceExisting) {
-        cloudSyncTasks.push(
-          saveAppStateToCloud({
-            masterName: nextMasterFileName,
-            deletedPoleIds: [],
-            deletedSpanIds: []
-          }).catch(() => {})
-        );
-      }
 
       const detectedPhotosCount =
         fileMeta?.photosCount ??
@@ -2238,11 +2743,10 @@ export default function App() {
         notes: replaceExisting ? 'Master Data Diunggah Manual (.KMZ/.KML)' : 'Gabungan Data Tiang (.KMZ/.KML)'
       });
 
-      // Guarantee IndexedDB & local server flush completes before navigating; allow up to 2.5s for cloud batch writes
       await Promise.allSettled([...storagePromises, serverImportPromise]);
       await Promise.race([
         Promise.allSettled([historyPromise, ...cloudSyncTasks]),
-        new Promise((resolve) => setTimeout(resolve, 2500))
+        new Promise((resolve) => setTimeout(resolve, 3500))
       ]);
 
       handleSelectTab('map');
@@ -2299,7 +2803,6 @@ export default function App() {
       rowTreesRef.current = nextTrees;
       setRowTrees(nextTrees);
 
-      // Persist immediately to both IndexedDB (unlimited photo storage) and compact localStorage
       const storageWrites = Promise.all([
         persistCache(ROW_TREES_STORAGE_KEY, nextTrees),
         persistCache(DELETED_ROW_TREES_STORAGE_KEY, Array.from(deletedRowTreeIdsRef.current)),
@@ -2313,9 +2816,26 @@ export default function App() {
         keepalive: true
       }).catch(() => {});
 
-      const cloudTreesPromise = saveRowTreesBatchToCloud(preparedTrees).catch((err) => {
-        console.error('Error batch saving KMZ trees/constructions to Cloud Firestore:', err);
-      });
+      const cloudTreeBatches: Promise<unknown>[] = [];
+      for (let i = 0; i < preparedTrees.length; i += 80) {
+        cloudTreeBatches.push(
+          executeWithOutbox({
+            key: `treesBatch:${historyId}:${i}`,
+            type: 'saveRowTreesBatch',
+            payload: preparedTrees.slice(i, i + 80)
+          })
+        );
+      }
+      cloudTreeBatches.push(
+        executeWithOutbox({
+          key: 'appState',
+          type: 'saveAppState',
+          payload: {
+            deletedRowTreeIds: Array.from(deletedRowTreeIdsRef.current),
+            lastAction: `Impor ${isConstructionImport ? 'Konstruksi' : 'Pohon'} KMZ (${preparedTrees.length} titik)`
+          }
+        })
+      );
 
       const detectedPhotosCount =
         fileMeta?.photosCount ??
@@ -2346,11 +2866,10 @@ export default function App() {
         uploadedAt: nowIso
       });
 
-      // Guarantee IndexedDB & server write complete before returning, plus bounded wait for Firestore batch
       await Promise.allSettled([storageWrites, serverImportPromise]);
       await Promise.race([
-        Promise.allSettled([cloudTreesPromise, historyPromise]),
-        new Promise((resolve) => setTimeout(resolve, 2500))
+        Promise.allSettled([historyPromise, ...cloudTreeBatches]),
+        new Promise((resolve) => setTimeout(resolve, 3500))
       ]);
 
       handleSelectTab('map');
@@ -2453,21 +2972,30 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    const cloudPromise = (async () => {
-      try {
-        await saveSpanToCloud(stampedSpan);
-        await saveAppStateToCloud({
-          deletedSpanIds: Array.from(deletedSpanIdsRef.current)
-        });
-        for (const oldS of oldSpansForPair) {
-          if (oldS.id && oldS.id !== stampedSpan.id) {
-            deleteSpanFromCloud(oldS.id).catch(() => {});
-          }
+    const cloudPromise = Promise.allSettled([
+      executeWithOutbox({
+        key: `span:${stampedSpan.id}`,
+        type: 'saveSpan',
+        payload: stampedSpan
+      }),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          deletedSpanIds: Array.from(deletedSpanIdsRef.current),
+          lastAction: `Tambah tarikan kabel ${stampedSpan.fromPoleId} -> ${stampedSpan.toPoleId}`
         }
-      } catch (err) {
-        console.warn('Cloud Firestore sync deferred for span:', err);
-      }
-    })();
+      }),
+      ...oldSpansForPair
+        .filter((oldS) => oldS.id && oldS.id !== stampedSpan.id)
+        .map((oldS) =>
+          executeWithOutbox({
+            key: `spanDel:${oldS.id}`,
+            type: 'deleteSpan',
+            payload: { id: oldS.id }
+          })
+        )
+    ]);
 
     await Promise.allSettled([serverPromise, cloudPromise]);
   };
@@ -2504,7 +3032,6 @@ export default function App() {
       updatedAt: new Date().toISOString()
     };
 
-    // 1. Persist locally & synchronize in-memory refs immediately
     localSpansRef.current = [
       sanitizedSpan,
       ...localSpansRef.current.filter(s => s.id !== sanitizedSpan.id)
@@ -2517,10 +3044,8 @@ export default function App() {
       ? cloudSpansRef.current.map(s => s.id === sanitizedSpan.id ? sanitizedSpan : s)
       : [sanitizedSpan, ...cloudSpansRef.current];
 
-    // 2. Optimistic state update
     recomputeMergedState();
 
-    // 3. Persist in parallel to local backend and Cloud Firestore
     await Promise.allSettled([
       fetch(`/api/spans/${encodeURIComponent(sanitizedSpan.id)}`, {
         method: 'PUT',
@@ -2528,8 +3053,10 @@ export default function App() {
         body: JSON.stringify(sanitizedSpan),
         keepalive: true
       }).catch(() => {}),
-      saveSpanToCloud(sanitizedSpan).catch((err) => {
-        console.warn('Cloud Firestore sync deferred for span update:', err);
+      executeWithOutbox({
+        key: `span:${sanitizedSpan.id}`,
+        type: 'saveSpan',
+        payload: sanitizedSpan
       })
     ]);
   };
@@ -2537,7 +3064,6 @@ export default function App() {
   const handleDeleteSpan = async (spanId: string, fromPoleId?: string, toPoleId?: string) => {
     const targetId = (spanId || '').trim().toLowerCase();
 
-    // 1. Resolve pole aliases (both ID and code) for both endpoints
     const findPoleObj = (idOrCode?: string) => {
       if (!idOrCode) return undefined;
       const key = String(idOrCode).trim().toLowerCase();
@@ -2547,7 +3073,6 @@ export default function App() {
       );
     };
 
-    // If fromPoleId or toPoleId wasn't passed, look up from known spans
     let effectiveFrom = fromPoleId;
     let effectiveTo = toPoleId;
     if (!effectiveFrom || !effectiveTo) {
@@ -2590,7 +3115,6 @@ export default function App() {
       return false;
     };
 
-    // 2. Add to deletion ledger (both memory & localStorage): all aliases, pairs, and IDs
     const recordDeletedKey = (k: string) => {
       if (!k) return;
       deletedSpanIdsRef.current.add(k);
@@ -2607,7 +3131,6 @@ export default function App() {
       }
     }
 
-    // Collect all matching spans across base, cloud, & local
     const matchingSpans = [
       ...baseSpansRef.current,
       ...cloudSpansRef.current,
@@ -2621,17 +3144,14 @@ export default function App() {
     }
     void persistCache(DELETED_SPANS_STORAGE_KEY, Array.from(localDeletedSpanIdsRef.current));
 
-    // 3. Remove immediately from localStorage, IndexedDB & in-memory refs
     localSpansRef.current = localSpansRef.current.filter(s => !isSpanBetweenThesePoles(s));
     void persistCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
 
     baseSpansRef.current = baseSpansRef.current.filter(s => !isSpanBetweenThesePoles(s));
     cloudSpansRef.current = cloudSpansRef.current.filter(s => !isSpanBetweenThesePoles(s));
 
-    // 4. Optimistic state update via merge
     recomputeMergedState();
 
-    // 5. Persist deletion immediately in parallel to local Express server AND Cloud Firestore
     const deleteUrl = effectiveFrom && effectiveTo
       ? `/api/spans/${encodeURIComponent(spanId)}?from=${encodeURIComponent(effectiveFrom)}&to=${encodeURIComponent(effectiveTo)}`
       : `/api/spans/${encodeURIComponent(spanId)}`;
@@ -2641,21 +3161,23 @@ export default function App() {
       keepalive: true
     }).catch(() => {});
 
-    const cloudDeletePromise = (async () => {
-      try {
-        await deleteSpanFromCloud(spanId);
-        for (const s of matchingSpans) {
-          if (s.id && s.id !== spanId) {
-            deleteSpanFromCloud(s.id).catch(() => {});
-          }
-        }
-        await saveAppStateToCloud({
+    const spanIdsToDelete = Array.from(new Set([spanId, ...matchingSpans.map((s) => s.id)].filter(Boolean)));
+    const cloudDeletePromise = Promise.allSettled([
+      ...spanIdsToDelete.map((id) =>
+        executeWithOutbox({
+          key: `spanDel:${id}`,
+          type: 'deleteSpan',
+          payload: { id }
+        })
+      ),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
           deletedSpanIds: Array.from(deletedSpanIdsRef.current)
-        });
-      } catch (err) {
-        console.warn('Cloud Firestore sync deferred for span deletion:', err);
-      }
-    })();
+        }
+      })
+    ]);
 
     await Promise.allSettled([serverDeletePromise, cloudDeletePromise]);
   };
@@ -2665,6 +3187,7 @@ export default function App() {
     const currentSpans = spans;
     const beforeCount = currentSpans.length;
     const nowIso = new Date().toISOString();
+    const nextMasterVersion = `mv_realign_${Date.now()}`;
 
     const realigned = realignCableSpansByFeeder(currentPoles, currentSpans, {
       idPrefix: 'SPAN-AUTO'
@@ -2673,35 +3196,35 @@ export default function App() {
       updatedAt: nowIso
     }));
 
-    const keptIdSet = new Set(realigned.map((s) => s.id.trim().toLowerCase()));
-    const obsoleteCloudIds = Array.from(
-      new Set(
-        [
-          ...baseSpansRef.current,
-          ...cloudSpansRef.current,
-          ...localSpansRef.current,
-          ...currentSpans
-        ]
-          .map((s) => s.id)
-          .filter((id): id is string => Boolean(id) && !keptIdSet.has(id.trim().toLowerCase()))
-      )
-    );
-
     deletedSpanIdsRef.current.clear();
     localDeletedSpanIdsRef.current.clear();
     void persistCache(DELETED_SPANS_STORAGE_KEY, []);
 
-    baseSpansRef.current = realigned;
-    localSpansRef.current = realigned;
-    cloudSpansRef.current = realigned;
+    masterModeRef.current = 'custom';
+    loadedMasterVersionRef.current = nextMasterVersion;
+    masterClearedRef.current = false;
+    masterUpdatedAtRef.current = nowIso;
+    setIsMasterCleared(false);
 
-    void persistCache(LOCAL_SPANS_STORAGE_KEY, realigned);
+    safeLocalSet(MASTER_MODE_STORAGE_KEY, 'custom');
+    safeLocalSet(MASTER_VERSION_STORAGE_KEY, nextMasterVersion);
+    safeLocalSet(MASTER_CLEARED_STORAGE_KEY, 'false');
+    safeLocalSet(MASTER_UPDATED_AT_STORAGE_KEY, nowIso);
+
+    basePolesRef.current = [...currentPoles];
+    baseSpansRef.current = realigned;
+    localSpansRef.current = [];
+    cloudSpansRef.current = [];
+
+    void persistCache(LOCAL_SPANS_STORAGE_KEY, []);
     void idbSet(MASTER_SNAPSHOT_STORAGE_KEY, {
       poles: currentPoles,
       spans: realigned,
-      masterName: masterNameRef.current,
+      masterName: masterNameRef.current || DEFAULT_MASTER_NAME,
       masterNotes: masterNotesRef.current,
-      masterCleared: masterClearedRef.current,
+      masterCleared: false,
+      masterMode: 'custom',
+      masterVersion: nextMasterVersion,
       updatedAt: nowIso
     } satisfies MasterSnapshotRecord);
 
@@ -2715,20 +3238,44 @@ export default function App() {
     }).catch(() => {});
 
     const cloudPromise = (async () => {
-      try {
-        if (obsoleteCloudIds.length > 0) {
-          await deleteSpansBatchFromCloud(obsoleteCloudIds);
+      await executeWithOutbox({
+        key: 'clear_spans',
+        type: 'clearCollection',
+        payload: { collectionName: 'spans' }
+      });
+      await executeWithOutbox({
+        key: 'clear_master_chunks',
+        type: 'clearCollection',
+        payload: { collectionName: 'master_chunks' }
+      });
+      await executeWithOutbox({
+        key: 'masterSnapshot',
+        type: 'saveMasterSnapshot',
+        payload: {
+          version: nextMasterVersion,
+          poles: currentPoles,
+          spans: realigned
         }
-        await saveSpansBatchToCloud(realigned);
-        await saveAppStateToCloud({ deletedSpanIds: [] });
-      } catch (err) {
-        console.warn('Cloud Firestore sync deferred for realign spans:', err);
-      }
+      });
+      await executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          masterMode: 'custom',
+          masterVersion: nextMasterVersion,
+          masterCleared: false,
+          masterUpdatedAt: nowIso,
+          masterName: masterNameRef.current || DEFAULT_MASTER_NAME,
+          masterNotes: masterNotesRef.current,
+          deletedSpanIds: [],
+          lastAction: `Penyesuaian tarikan kabel otomatis (${realigned.length} bentangan)`
+        }
+      });
     })();
 
     await Promise.race([
       Promise.allSettled([serverPromise, cloudPromise]),
-      new Promise((resolve) => setTimeout(resolve, 1500))
+      new Promise((resolve) => setTimeout(resolve, 2500))
     ]);
 
     return {
@@ -2740,45 +3287,52 @@ export default function App() {
   const handleDeletePole = async (poleId: string) => {
     const cleanId = poleId.trim().toLowerCase();
 
-    // 1. Add to deletion ledger (both memory & localStorage)
     deletedPoleIdsRef.current.add(cleanId);
     deletedPoleIdsRef.current.add(poleId);
     localDeletedPoleIdsRef.current.add(cleanId);
     localDeletedPoleIdsRef.current.add(poleId);
     void persistCache(DELETED_POLES_STORAGE_KEY, Array.from(localDeletedPoleIdsRef.current));
 
-    localPolesRef.current = localPolesRef.current.filter(
-      p => p.id.toLowerCase() !== cleanId && p.code.toLowerCase() !== cleanId
-    );
+    const notDeletedPole = (p: PoleData) => p.id.toLowerCase() !== cleanId && p.code.toLowerCase() !== cleanId;
+    const notDeletedSpan = (s: CableSpan) => s.fromPoleId.toLowerCase() !== cleanId && s.toPoleId.toLowerCase() !== cleanId;
+
+    localPolesRef.current = localPolesRef.current.filter(notDeletedPole);
+    basePolesRef.current = basePolesRef.current.filter(notDeletedPole);
+    cloudPolesRef.current = cloudPolesRef.current.filter(notDeletedPole);
+    localSpansRef.current = localSpansRef.current.filter(notDeletedSpan);
+    baseSpansRef.current = baseSpansRef.current.filter(notDeletedSpan);
+    cloudSpansRef.current = cloudSpansRef.current.filter(notDeletedSpan);
     void persistCache(LOCAL_POLES_STORAGE_KEY, localPolesRef.current);
+    void persistCache(LOCAL_SPANS_STORAGE_KEY, localSpansRef.current);
 
-    // 2. Optimistically update local state immediately
-    setPoles(prevPoles => prevPoles.filter(p => p.id.toLowerCase() !== cleanId && p.code.toLowerCase() !== cleanId));
-    setSpans(prevSpans => prevSpans.filter(s => s.fromPoleId.toLowerCase() !== cleanId && s.toPoleId.toLowerCase() !== cleanId));
+    setPoles(prevPoles => prevPoles.filter(notDeletedPole));
+    setSpans(prevSpans => prevSpans.filter(notDeletedSpan));
 
-    // 3. Persist deletion in parallel to local backend and Cloud Firestore
     await Promise.allSettled([
       fetch(`/api/poles/${encodeURIComponent(poleId)}`, {
         method: 'DELETE',
         keepalive: true
       }).catch(() => {}),
-      (async () => {
-        try {
-          await deletePoleFromCloud(poleId);
-          await saveAppStateToCloud({
-            deletedPoleIds: Array.from(deletedPoleIdsRef.current)
-          });
-        } catch (err) {
-          console.warn('Cloud Firestore sync deferred for pole deletion:', err);
+      executeWithOutbox({
+        key: `poleDel:${poleId}`,
+        type: 'deletePole',
+        payload: { id: poleId }
+      }),
+      executeWithOutbox({
+        key: 'appState',
+        type: 'saveAppState',
+        payload: {
+          deletedPoleIds: Array.from(deletedPoleIdsRef.current),
+          lastAction: `Hapus titik tiang (${poleId})`
         }
-      })()
+      })
     ]);
   };
 
   const syncPoleInRefs = (updatedPole: PoleData) => {
     const stampedPole: PoleData = {
       ...updatedPole,
-      updatedAt: updatedPole.updatedAt || new Date().toISOString()
+      updatedAt: new Date().toISOString()
     };
     localPolesRef.current = [
       stampedPole,
@@ -2790,6 +3344,7 @@ export default function App() {
     cloudPolesRef.current = existsInCloud
       ? cloudPolesRef.current.map(p => p.id === stampedPole.id ? stampedPole : p)
       : [stampedPole, ...cloudPolesRef.current];
+    return stampedPole;
   };
 
   const handleUpdatePole = async (updatedPole: PoleData) => {
@@ -2810,20 +3365,20 @@ export default function App() {
           }
         : cleanInput;
 
-    // 1. Sync refs & optimistic state update
-    syncPoleInRefs(sanitizedPole);
+    const stampedPole = syncPoleInRefs(sanitizedPole);
     recomputeMergedState();
 
-    // 2. Persist in parallel to local backend & Cloud Firestore
     await Promise.allSettled([
-      fetch(`/api/poles/${encodeURIComponent(sanitizedPole.id)}`, {
+      fetch(`/api/poles/${encodeURIComponent(stampedPole.id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sanitizedPole),
+        body: JSON.stringify(stampedPole),
         keepalive: true
       }).catch(() => {}),
-      savePoleToCloud(sanitizedPole).catch((err) => {
-        console.warn('Cloud Firestore sync deferred for pole update:', err);
+      executeWithOutbox({
+        key: `pole:${stampedPole.id}`,
+        type: 'savePole',
+        payload: stampedPole
       })
     ]);
   };
@@ -2844,7 +3399,7 @@ export default function App() {
       clearanceStatus: updatedStatus
     };
 
-    syncPoleInRefs(updatedPole);
+    const stampedPole = syncPoleInRefs(updatedPole);
     recomputeMergedState();
 
     await Promise.allSettled([
@@ -2857,8 +3412,10 @@ export default function App() {
         }),
         keepalive: true
       }).catch(() => {}),
-      savePoleToCloud(updatedPole).catch((err) => {
-        console.warn('Error updating clearance in Cloud Firestore:', err);
+      executeWithOutbox({
+        key: `pole:${stampedPole.id}`,
+        type: 'savePole',
+        payload: stampedPole
       })
     ]);
   };
@@ -2879,7 +3436,7 @@ export default function App() {
       inspectionHistory: [inspection, ...(pole.inspectionHistory || [])]
     };
 
-    syncPoleInRefs(updatedPole);
+    const stampedPole = syncPoleInRefs(updatedPole);
     recomputeMergedState();
 
     await Promise.allSettled([
@@ -2889,37 +3446,47 @@ export default function App() {
         body: JSON.stringify(inspection),
         keepalive: true
       }).catch(() => {}),
-      savePoleToCloud(updatedPole).catch((err) => {
-        console.warn('Error submitting inspection to Cloud Firestore:', err);
+      executeWithOutbox({
+        key: `pole:${stampedPole.id}`,
+        type: 'savePole',
+        payload: stampedPole
       })
     ]);
   };
 
   const handleCreateSpk = async (newSpk: MaintenanceWorkOrder) => {
-    setSpks(prev => [newSpk, ...prev]);
+    setSpks(prev => {
+      const next = [newSpk, ...prev];
+      safeLocalSet('grow_spks_cache', JSON.stringify(next));
+      return next;
+    });
 
-    // Update target pole spkStatus
     if (newSpk.poleId) {
       const targetPole = poles.find(p => p.id === newSpk.poleId);
       if (targetPole) {
         const updated = { ...targetPole, spkStatus: 'SPK Diterbitkan' as const };
-        syncPoleInRefs(updated);
+        const stampedPole = syncPoleInRefs(updated);
         recomputeMergedState();
-        savePoleToCloud(updated).catch(() => {});
+        void executeWithOutbox({
+          key: `pole:${stampedPole.id}`,
+          type: 'savePole',
+          payload: stampedPole
+        });
       }
     }
 
-    try {
-      await saveSpkToCloud(newSpk);
-    } catch (err) {
-      console.error('Error saving SPK to Cloud Firestore:', err);
-    }
+    void executeWithOutbox({
+      key: `spk:${newSpk.id}`,
+      type: 'saveSpk',
+      payload: newSpk
+    });
 
     try {
       await fetch('/api/spk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newSpk)
+        body: JSON.stringify(newSpk),
+        keepalive: true
       });
     } catch (err) {}
 
@@ -2927,7 +3494,11 @@ export default function App() {
   };
 
   const handleDeleteSpk = async (spk: MaintenanceWorkOrder) => {
-    setSpks(prev => prev.filter(s => s.id !== spk.id));
+    setSpks(prev => {
+      const next = prev.filter(s => s.id !== spk.id);
+      safeLocalSet('grow_spks_cache', JSON.stringify(next));
+      return next;
+    });
 
     if (spk.poleId) {
       const hasOtherSpk = spks.some(s => s.id !== spk.id && s.poleId === spk.poleId);
@@ -2935,22 +3506,27 @@ export default function App() {
         const targetPole = poles.find(p => p.id === spk.poleId);
         if (targetPole && targetPole.spkStatus === 'SPK Diterbitkan') {
           const updated = { ...targetPole, spkStatus: 'Belum SPK' as const };
-          syncPoleInRefs(updated);
+          const stampedPole = syncPoleInRefs(updated);
           recomputeMergedState();
-          savePoleToCloud(updated).catch(() => {});
+          void executeWithOutbox({
+            key: `pole:${stampedPole.id}`,
+            type: 'savePole',
+            payload: stampedPole
+          });
         }
       }
     }
 
-    try {
-      await deleteSpkFromCloud(spk.id);
-    } catch (err) {
-      console.error('Error deleting SPK from Cloud Firestore:', err);
-    }
+    void executeWithOutbox({
+      key: `spkDel:${spk.id}`,
+      type: 'deleteSpk',
+      payload: { id: spk.id }
+    });
 
     try {
       await fetch(`/api/spk/${encodeURIComponent(spk.id)}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        keepalive: true
       });
     } catch (err) {}
   };
@@ -2979,6 +3555,7 @@ export default function App() {
   const handleSaveNewPole = async (e: React.FormEvent) => {
     e.preventDefault();
     const poleId = newPoleId || `BGL-NEW-${String(poles.length + 1).padStart(3, '0')}`;
+    const nowIso = new Date().toISOString();
     const newPole: PoleData = {
       id: poleId,
       code: `${newPoleFeeder.substring(10, 13).toUpperCase()}-TM-${String(poles.length + 1).padStart(3, '0')}`,
@@ -2991,22 +3568,28 @@ export default function App() {
       heightMeters: 12,
       physicalCondition: 'Baik',
       installationYear: 2026,
-      lastInspectionDate: new Date().toISOString().split('T')[0],
+      lastInspectionDate: nowIso.split('T')[0],
       clearanceDistanceMeters: newPoleClearance,
       clearanceStatus: newPoleClearance < 3.0 ? 'Pelanggaran ROW Pohon (<3.0m)' : 'Aman (≥3.0m)',
       clearanceObject: newPoleClearance < 3.0 ? 'Pohon Kelapa/Pala' : 'Bebas',
       spkStatus: 'Belum SPK',
-      inspectionHistory: []
+      inspectionHistory: [],
+      updatedAt: nowIso
     };
 
-    const stampedNewPole: PoleData = {
-      ...newPole,
-      updatedAt: new Date().toISOString()
-    };
-    localPolesRef.current = [stampedNewPole, ...localPolesRef.current];
+    const wasDeleted = deletedPoleIdsRef.current.has(poleId.toLowerCase()) || deletedPoleIdsRef.current.has(poleId);
+    deletedPoleIdsRef.current.delete(poleId);
+    deletedPoleIdsRef.current.delete(poleId.toLowerCase());
+    localDeletedPoleIdsRef.current.delete(poleId);
+    localDeletedPoleIdsRef.current.delete(poleId.toLowerCase());
+    if (wasDeleted) {
+      void persistCache(DELETED_POLES_STORAGE_KEY, Array.from(localDeletedPoleIdsRef.current));
+    }
+
+    localPolesRef.current = [newPole, ...localPolesRef.current];
     void persistCache(LOCAL_POLES_STORAGE_KEY, localPolesRef.current);
-    basePolesRef.current = [stampedNewPole, ...basePolesRef.current];
-    cloudPolesRef.current = [stampedNewPole, ...cloudPolesRef.current];
+    basePolesRef.current = [newPole, ...basePolesRef.current];
+    cloudPolesRef.current = [newPole, ...cloudPolesRef.current];
     recomputeMergedState();
 
     await Promise.allSettled([
@@ -3016,9 +3599,18 @@ export default function App() {
         body: JSON.stringify(newPole),
         keepalive: true
       }).catch(() => {}),
-      savePoleToCloud(newPole).catch((err) => {
-        console.warn('Error saving new pole to Cloud Firestore:', err);
-      })
+      executeWithOutbox({
+        key: `pole:${newPole.id}`,
+        type: 'savePole',
+        payload: newPole
+      }),
+      wasDeleted
+        ? executeWithOutbox({
+            key: 'appState',
+            type: 'saveAppState',
+            payload: { deletedPoleIds: Array.from(deletedPoleIdsRef.current) }
+          })
+        : Promise.resolve()
     ]);
 
     setShowAddPoleModal(false);
@@ -3069,7 +3661,10 @@ export default function App() {
         masterName={masterName}
         currentUser={currentUser}
         onLogout={handleLogout}
-        isCloudConnected={isCloudSyncing}
+        isCloudConnected={syncDiagnostics.cloudReachable && isCloudSyncing}
+        pendingSyncCount={outboxStatus.pendingCount}
+        isFlushing={outboxStatus.isFlushing}
+        onOpenSyncModal={() => setShowSyncModal(true)}
         systemMeta={systemMeta}
         onOpenFeederDrawer={() => setShowFeederDrawer(true)}
         onAddCustomPole={() => setShowAddPoleModal(true)}
@@ -3423,8 +4018,32 @@ export default function App() {
         }}
       />
 
-      {/* Network Offline / Online Connectivity Toast */}
-      <OfflineIndicator />
+      {/* Network Offline / Online Connectivity & Outbox Retry Toast */}
+      <OfflineIndicator
+        pendingSyncCount={outboxStatus.pendingCount}
+        isFlushing={outboxStatus.isFlushing}
+        quotaExceeded={syncDiagnostics.quotaExceeded || outboxStatus.quotaBlocked}
+        onSyncNow={() => {
+          void flushCloudOutbox(true);
+        }}
+      />
+
+      {/* Cross-Device Cloud Sync Status & Diagnostics Modal */}
+      <SyncStatusModal
+        isOpen={showSyncModal}
+        onClose={() => setShowSyncModal(false)}
+        systemMeta={systemMeta}
+        totalPoles={effectivePoles.length}
+        totalSpans={effectiveSpans.length}
+        isCloudConnected={syncDiagnostics.cloudReachable && isCloudSyncing}
+        pendingSyncCount={outboxStatus.pendingCount}
+        isFlushing={outboxStatus.isFlushing}
+        quotaExceeded={syncDiagnostics.quotaExceeded || outboxStatus.quotaBlocked}
+        lastError={outboxStatus.lastFlushError || syncDiagnostics.lastError}
+        onSyncNow={async () => {
+          await flushCloudOutbox(true);
+        }}
+      />
 
       {/* In-App Geographic Location Access Request Modal (matching user specification) */}
       <GeoLocationPermissionModal

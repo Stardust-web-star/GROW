@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import { safeLocalGet, safeLocalSet } from '../lib/safeStorage';
 
 export type Theme = 'dark' | 'light';
 
@@ -14,14 +15,10 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const transitionTimerRef = useRef<number | null>(null);
   const [theme, setThemeState] = useState<Theme>(() => {
-    try {
-      const saved = localStorage.getItem('grow_theme') as Theme | null;
-      if (saved === 'dark' || saved === 'light') return saved;
-      // Default to dark mode (standard GROW professional aesthetic)
-      return 'dark';
-    } catch {
-      return 'dark';
-    }
+    const saved = safeLocalGet('grow_theme') as Theme | null;
+    if (saved === 'dark' || saved === 'light') return saved;
+    // Default to dark mode (standard GROW professional aesthetic)
+    return 'dark';
   });
 
   const applyThemeToDom = useCallback((targetTheme: Theme, animate = true) => {
@@ -62,11 +59,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     applyThemeToDom(theme, false);
-    try {
-      localStorage.setItem('grow_theme', theme);
-    } catch (e) {
-      console.warn('Unable to persist theme in localStorage:', e);
-    }
+    safeLocalSet('grow_theme', theme);
   }, [theme, applyThemeToDom]);
 
   useEffect(() => {

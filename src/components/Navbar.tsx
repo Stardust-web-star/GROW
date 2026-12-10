@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { 
   Map, BarChart3, AlertTriangle, FileText, Upload, Zap, Users, LogOut, 
-  ChevronLeft, Grid, X, ShieldCheck, Plus, Smartphone, Sun, Moon, TreePine
+  ChevronLeft, Grid, X, Plus, Smartphone, Sun, Moon, TreePine, Cloud, CloudOff, RefreshCw
 } from 'lucide-react';
 import { GisPlnLogo } from './GisPlnLogo';
 import { GeometricBlueHeaderBg } from './GeometricBlueHeaderBg';
@@ -25,6 +25,9 @@ interface NavbarProps {
   currentUser?: UserAccount | null;
   onLogout?: () => void;
   isCloudConnected?: boolean;
+  pendingSyncCount?: number;
+  isFlushing?: boolean;
+  onOpenSyncModal?: () => void;
   systemMeta?: SystemMetaState | null;
   onOpenFeederDrawer?: () => void;
   onAddCustomPole?: () => void;
@@ -44,6 +47,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentUser,
   onLogout,
   isCloudConnected = true,
+  pendingSyncCount = 0,
+  isFlushing = false,
+  onOpenSyncModal,
   systemMeta = null,
   onOpenFeederDrawer,
   onAddCustomPole
@@ -315,6 +321,30 @@ export const Navbar: React.FC<NavbarProps> = ({
               )}
 
 
+
+              {/* Cloud Sync Button */}
+              {onOpenSyncModal && (
+                <button
+                  onClick={onOpenSyncModal}
+                  className={`flex items-center gap-1.5 px-2.5 h-9 rounded-xl text-xs font-bold cursor-pointer transition-colors shadow-xs whitespace-nowrap btn-tactile border ${
+                    !isCloudConnected || pendingSyncCount > 0
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/50'
+                      : 'bg-slate-950/70 hover:bg-slate-900 text-teal-200 hover:text-white border-teal-500/40'
+                  }`}
+                  title="Status Sinkronisasi Cloud Lintas Perangkat"
+                >
+                  {isFlushing ? (
+                    <RefreshCw className="w-3.5 h-3.5 text-cyan-300 animate-spin shrink-0" />
+                  ) : !isCloudConnected ? (
+                    <CloudOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="hidden 2xl:inline">
+                    {pendingSyncCount > 0 ? `Sync (${pendingSyncCount})` : 'Cloud Sync'}
+                  </span>
+                </button>
+              )}
 
               {/* Logout Button */}
               {onLogout && (

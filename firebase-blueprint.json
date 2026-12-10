@@ -95,14 +95,41 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64, "description": "Document ID" },
         "masterName": { "type": "string", "maxLength": 128, "description": "Master dataset name" },
+        "masterNotes": { "type": "string", "maxLength": 1000, "description": "Master dataset notes" },
+        "masterMode": { "type": "string", "enum": ["default", "custom", "cleared"], "description": "Active master dataset mode across devices" },
+        "masterCleared": { "type": "boolean", "description": "Whether master dataset was deleted by operator" },
+        "masterClearedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when master data was cleared" },
+        "masterUpdatedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when master metadata or dataset changed" },
+        "masterVersion": { "type": "string", "maxLength": 64, "description": "Version key for chunked custom master dataset" },
+        "masterPolesChunkCount": { "type": "number", "description": "Total chunk documents for custom master poles" },
+        "masterSpansChunkCount": { "type": "number", "description": "Total chunk documents for custom master spans" },
         "lastUpdated": { "type": "string", "maxLength": 64, "description": "Last synchronization timestamp" },
+        "lastAction": { "type": "string", "maxLength": 256, "description": "Last sync action summary" },
+        "lastSource": { "type": "string", "maxLength": 128, "description": "Origin environment tag" },
         "deletedPoleIds": { "type": "array", "description": "List of deleted pole IDs" },
         "deletedSpanIds": { "type": "array", "description": "List of deleted span IDs" },
-        "feederColors": { "type": "string", "maxLength": 5000, "description": "JSON stringified feeder color map" },
+        "deletedRowTreeIds": { "type": "array", "description": "List of deleted ROW tree/construction IDs" },
+        "deletedHistoryIds": { "type": "array", "description": "List of deleted KMZ history IDs" },
+        "feederColors": { "type": "string", "maxLength": 10000, "description": "JSON stringified feeder color map" },
         "baselineAllGreenV1": { "type": "boolean", "description": "Whether initial all-green baseline normalization has been applied" },
         "petugasRowSeededV1": { "type": "boolean", "description": "Whether built-in petugasrow account has been synced once to Firestore users" }
       },
       "required": ["id", "lastUpdated"]
+    },
+    "MasterChunk": {
+      "title": "MasterChunk",
+      "description": "Chunked snapshot of custom/realigned Master Data poles or cable spans for fast cross-device synchronization",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-\\.]+$", "description": "Unique chunk document ID" },
+        "version": { "type": "string", "maxLength": 64, "description": "Master dataset version identifier" },
+        "kind": { "type": "string", "enum": ["poles", "spans"], "description": "Dataset kind stored in chunk" },
+        "index": { "type": "number", "description": "Zero-based chunk index" },
+        "total": { "type": "number", "description": "Total chunks for this version and kind" },
+        "items": { "type": "array", "description": "Array of pole or span objects in this chunk" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "Upload timestamp" }
+      },
+      "required": ["id", "version", "kind", "index", "total", "items"]
     },
     "RowTreeInspection": {
       "title": "RowTreeInspection",
@@ -173,6 +200,10 @@
     "/app_state/{stateId}": {
       "schema": "AppState",
       "description": "Global synchronization metadata and deletion ledger"
+    },
+    "/master_chunks/{chunkId}": {
+      "schema": "MasterChunk",
+      "description": "Chunked custom master poles and spans snapshots for cross-device sync"
     },
     "/row_trees/{treeId}": {
       "schema": "RowTreeInspection",

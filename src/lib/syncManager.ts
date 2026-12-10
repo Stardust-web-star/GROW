@@ -1,4 +1,4 @@
-import { PoleData, CableSpan, MaintenanceWorkOrder, UserAccount } from '../types';
+import { PoleData, CableSpan } from '../types';
 import {
   savePoleToCloud,
   savePolesBatchToCloud,
@@ -19,6 +19,9 @@ import {
   saveKmzUploadHistoryToCloud,
   deleteKmzUploadHistoryFromCloud,
   saveAppStateToCloud,
+  saveMasterSnapshotChunksToCloud,
+  loadMasterSnapshotChunksFromCloud,
+  clearAllCollectionDocsFromCloud,
   subscribeToPoles,
   subscribeToSpans,
   subscribeToSpks,
@@ -26,10 +29,22 @@ import {
   subscribeToRowTrees,
   subscribeToKmzUploadHistory,
   subscribeToAppState,
+  subscribeToSyncDiagnostics,
+  getSyncDiagnostics,
   ensureAllGreenBaselineInCloud,
   AppSyncState
 } from './firebase';
-import { INITIAL_USERS } from '../data/initialUsers';
+import { safeParseTimestampMs } from './safeStorage';
+import {
+  executeWithOutbox,
+  flushCloudOutbox,
+  subscribeToOutboxStatus,
+  getOutboxStatus,
+  getPendingOutboxIds,
+  OutboxStatus
+} from './cloudOutbox';
+
+export type { AppSyncState, OutboxStatus };
 
 export {
   savePoleToCloud,
@@ -51,6 +66,9 @@ export {
   saveKmzUploadHistoryToCloud,
   deleteKmzUploadHistoryFromCloud,
   saveAppStateToCloud,
+  saveMasterSnapshotChunksToCloud,
+  loadMasterSnapshotChunksFromCloud,
+  clearAllCollectionDocsFromCloud,
   subscribeToPoles,
   subscribeToSpans,
   subscribeToSpks,
@@ -58,11 +76,48 @@ export {
   subscribeToRowTrees,
   subscribeToKmzUploadHistory,
   subscribeToAppState,
-  ensureAllGreenBaselineInCloud
+  subscribeToSyncDiagnostics,
+  getSyncDiagnostics,
+  ensureAllGreenBaselineInCloud,
+  executeWithOutbox,
+  flushCloudOutbox,
+  subscribeToOutboxStatus,
+  getOutboxStatus,
+  getPendingOutboxIds
 };
 
+function mergeSinglePoleRecord(existing: PoleData | undefined, incoming: PoleData): PoleData {
+  if (!existing) return incoming;
+  const existingMs = safeParseTimestampMs(existing.updatedAt);
+  const incomingMs = safeParseTimestampMs(incoming.updatedAt);
+  const winner = incomingMs >= existingMs ? incoming : existing;
+  const loser = incomingMs >= existingMs ? existing : incoming;
+
+  const winnerPhotos =
+    Array.isArray(winner.photos) && winner.photos.length > 0
+      ? winner.photos
+      : winner.photoUrl
+        ? [winner.photoUrl]
+        : [];
+  const loserPhotos =
+    Array.isArray(loser.photos) && loser.photos.length > 0
+      ? loser.photos
+      : loser.photoUrl
+        ? [loser.photoUrl]
+        : [];
+  const mergedPhotos = winnerPhotos.length > 0 ? winnerPhotos : loserPhotos;
+
+  return {
+    ...loser,
+    ...winner,
+    photos: mergedPhotos.length > 0 ? mergedPhotos : undefined,
+    photoUrl: winner.photoUrl || loser.photoUrl || mergedPhotos[0]
+  };
+}
+
 /**
- * Merge base poles with live cloud updates and deletions.
+ * Merge base poles with live cloud/local updates and deletions using timestamp comparison
+ * so older cached records never overwrite newer updates from another device.
  */
 export function mergePolesWithCloud(
   basePoles: PoleData[],
@@ -71,19 +126,19 @@ export function mergePolesWithCloud(
 ): PoleData[] {
   const poleMap = new Map<string, PoleData>();
 
-  // Add base poles
   for (const pole of basePoles) {
+    if (!pole?.id) continue;
     const idKey = pole.id.toLowerCase();
     if (!deletedPoleIds.has(idKey) && !deletedPoleIds.has(pole.id)) {
-      poleMap.set(idKey, pole);
+      poleMap.set(idKey, mergeSinglePoleRecord(poleMap.get(idKey), pole));
     }
   }
 
-  // Override or add cloud poles
   for (const pole of cloudPoles) {
+    if (!pole?.id) continue;
     const idKey = pole.id.toLowerCase();
     if (!deletedPoleIds.has(idKey) && !deletedPoleIds.has(pole.id)) {
-      poleMap.set(idKey, { ...poleMap.get(idKey), ...pole });
+      poleMap.set(idKey, mergeSinglePoleRecord(poleMap.get(idKey), pole));
     }
   }
 
@@ -97,8 +152,21 @@ export function getSpanPairKey(fromId: string, toId: string): string {
   return `${to}<->${from}`;
 }
 
+function mergeSingleSpanRecord(existing: CableSpan | undefined, incoming: CableSpan): CableSpan {
+  if (!existing) return incoming;
+  const existingMs = safeParseTimestampMs(existing.updatedAt);
+  const incomingMs = safeParseTimestampMs(incoming.updatedAt);
+  const winner = incomingMs >= existingMs ? incoming : existing;
+  const loser = incomingMs >= existingMs ? existing : incoming;
+  return {
+    ...loser,
+    ...winner,
+    photoUrl: winner.photoUrl || loser.photoUrl
+  };
+}
+
 /**
- * Merge base spans with live cloud updates and deletions.
+ * Merge base spans with live cloud/local updates and deletions using timestamp comparison.
  */
 export function mergeSpansWithCloud(
   baseSpans: CableSpan[],
@@ -123,26 +191,21 @@ export function mergeSpansWithCloud(
     return false;
   };
 
-  const getSpanKey = (s: CableSpan) => {
-    return getSpanPairKey(s.fromPoleId || '', s.toPoleId || '');
-  };
+  const getSpanKey = (s: CableSpan) => getSpanPairKey(s.fromPoleId || '', s.toPoleId || '');
 
-  // Add base spans (filter out explicitly deleted spans or deleted pairs)
   for (const span of baseSpans) {
     if (!isSpanDeleted(span)) {
       const pairKey = getSpanKey(span);
-      spanMap.set(pairKey, span);
+      spanMap.set(pairKey, mergeSingleSpanRecord(spanMap.get(pairKey), span));
     }
   }
 
-  // Override or add active cloud spans (filter out deleted spans/pairs)
   for (const span of cloudSpans) {
     if (!isSpanDeleted(span)) {
       const pairKey = getSpanKey(span);
-      spanMap.set(pairKey, { ...spanMap.get(pairKey), ...span });
+      spanMap.set(pairKey, mergeSingleSpanRecord(spanMap.get(pairKey), span));
     }
   }
 
   return Array.from(spanMap.values());
 }
-

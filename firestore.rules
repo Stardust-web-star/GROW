@@ -123,12 +123,26 @@ service cloud.firestore {
 
     // Validation for App State & Deletion Tracker
     function isValidAppState(data) {
-      return data.id is string && data.id.size() <= 64 &&
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 64 &&
              data.lastUpdated is string && data.lastUpdated.size() <= 64 &&
-             (!('masterName' in data) || (data.masterName is string && data.masterName.size() <= 128)) &&
-             (!('deletedPoleIds' in data) || (data.deletedPoleIds is list)) &&
-             (!('deletedSpanIds' in data) || (data.deletedSpanIds is list)) &&
-             (!('feederColors' in data) || (data.feederColors is string && data.feederColors.size() <= 10000));
+             (!('masterName' in data) || data.masterName == null || (data.masterName is string && data.masterName.size() <= 128)) &&
+             (!('masterNotes' in data) || data.masterNotes == null || (data.masterNotes is string && data.masterNotes.size() <= 1000)) &&
+             (!('masterMode' in data) || data.masterMode == null || (data.masterMode is string && data.masterMode in ['default', 'custom', 'cleared'])) &&
+             (!('masterCleared' in data) || data.masterCleared == null || (data.masterCleared is bool)) &&
+             (!('masterClearedAt' in data) || data.masterClearedAt == null || (data.masterClearedAt is string && data.masterClearedAt.size() <= 64)) &&
+             (!('masterUpdatedAt' in data) || data.masterUpdatedAt == null || (data.masterUpdatedAt is string && data.masterUpdatedAt.size() <= 64)) &&
+             (!('masterVersion' in data) || data.masterVersion == null || (data.masterVersion is string && data.masterVersion.size() <= 64)) &&
+             (!('masterPolesChunkCount' in data) || data.masterPolesChunkCount == null || (data.masterPolesChunkCount is number && data.masterPolesChunkCount >= 0 && data.masterPolesChunkCount <= 500)) &&
+             (!('masterSpansChunkCount' in data) || data.masterSpansChunkCount == null || (data.masterSpansChunkCount is number && data.masterSpansChunkCount >= 0 && data.masterSpansChunkCount <= 500)) &&
+             (!('lastAction' in data) || data.lastAction == null || (data.lastAction is string && data.lastAction.size() <= 256)) &&
+             (!('lastSource' in data) || data.lastSource == null || (data.lastSource is string && data.lastSource.size() <= 128)) &&
+             (!('deletedPoleIds' in data) || data.deletedPoleIds == null || (data.deletedPoleIds is list)) &&
+             (!('deletedSpanIds' in data) || data.deletedSpanIds == null || (data.deletedSpanIds is list)) &&
+             (!('deletedRowTreeIds' in data) || data.deletedRowTreeIds == null || (data.deletedRowTreeIds is list)) &&
+             (!('deletedHistoryIds' in data) || data.deletedHistoryIds == null || (data.deletedHistoryIds is list)) &&
+             (!('feederColors' in data) || data.feederColors == null || (data.feederColors is string && data.feederColors.size() <= 10000)) &&
+             (!('baselineAllGreenV1' in data) || data.baselineAllGreenV1 == null || (data.baselineAllGreenV1 is bool)) &&
+             (!('petugasRowSeededV1' in data) || data.petugasRowSeededV1 == null || (data.petugasRowSeededV1 is bool));
     }
 
     match /app_state/{stateId} {
@@ -136,6 +150,24 @@ service cloud.firestore {
       allow create: if isValidId(stateId) && isValidAppState(incoming());
       allow update: if isValidId(stateId) && isValidAppState(incoming());
       allow delete: if isValidId(stateId);
+    }
+
+    // Validation for Chunked Custom Master Data Snapshots
+    function isValidMasterChunk(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+             data.version is string && data.version.size() > 0 && data.version.size() <= 64 &&
+             data.kind is string && data.kind in ['poles', 'spans'] &&
+             data.index is number && data.index >= 0 && data.index <= 500 &&
+             data.total is number && data.total >= 1 && data.total <= 500 &&
+             data.items is list && data.items.size() <= 600 &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /master_chunks/{chunkId} {
+      allow read: if true;
+      allow create: if isValidId(chunkId) && isValidMasterChunk(incoming());
+      allow update: if isValidId(chunkId) && isValidMasterChunk(incoming());
+      allow delete: if isValidId(chunkId);
     }
 
     // Validation for ROW Tree Inspections (Form Peta Pohon)

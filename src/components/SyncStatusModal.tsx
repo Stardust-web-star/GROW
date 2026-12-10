@@ -1,20 +1,21 @@
 import React, { useState } from 'react';
-import { 
-  Cloud, 
-  CheckCircle2, 
-  RefreshCw, 
-  Radio, 
-  ArrowLeftRight, 
-  Globe, 
-  X, 
-  Copy, 
-  Check, 
-  Send, 
+import {
+  CheckCircle2,
+  RefreshCw,
+  Radio,
+  ArrowLeftRight,
+  Globe,
+  X,
+  Copy,
+  Check,
+  Send,
   Zap,
-  ShieldCheck,
-  Server
+  Server,
+  AlertTriangle,
+  CloudOff
 } from 'lucide-react';
 import { getCurrentEnvironmentTag, SystemMetaState, touchSystemMeta } from '../lib/firebase';
+import { safeCopyText } from '../lib/safeStorage';
 import firebaseConfigRaw from '../../firebase-applet-config.json';
 
 interface SyncStatusModalProps {
@@ -24,6 +25,11 @@ interface SyncStatusModalProps {
   totalPoles: number;
   totalSpans: number;
   isCloudConnected: boolean;
+  pendingSyncCount?: number;
+  isFlushing?: boolean;
+  quotaExceeded?: boolean;
+  lastError?: string | null;
+  onSyncNow?: () => Promise<void> | void;
 }
 
 export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
@@ -32,7 +38,12 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
   systemMeta,
   totalPoles,
   totalSpans,
-  isCloudConnected
+  isCloudConnected,
+  pendingSyncCount = 0,
+  isFlushing = false,
+  quotaExceeded = false,
+  lastError = null,
+  onSyncNow
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isPinging, setIsPinging] = useState(false);
@@ -42,10 +53,12 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
 
   const currentEnv = getCurrentEnvironmentTag();
 
-  const handleCopy = (text: string, keyName: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(keyName);
-    setTimeout(() => setCopiedKey(null), 2000);
+  const handleCopy = async (text: string, keyName: string) => {
+    const ok = await safeCopyText(text);
+    if (ok) {
+      setCopiedKey(keyName);
+      setTimeout(() => setCopiedKey(null), 2000);
+    }
   };
 
   const handleSendTestPing = async () => {
@@ -84,13 +97,19 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=${firebaseConfigRaw.messagingSenderId}`;
               <ArrowLeftRight className="w-5 h-5 animate-pulse" />
             </div>
             <div>
-              <h2 className="text-base font-black text-white flex items-center gap-2">
-                Sinkronisasi Dua Arah Real-Time
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-bold">
-                  Cloud Live
+              <h2 className="text-base font-black text-white flex items-center gap-2 flex-wrap">
+                Sinkronisasi Lintas Perangkat (Cloud Live)
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${
+                    quotaExceeded || !isCloudConnected
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                  }`}
+                >
+                  {quotaExceeded ? 'Kuota Terbatas' : isCloudConnected ? 'Cloud Live' : 'Antrean Offline'}
                 </span>
               </h2>
-              <p className="text-xs text-slate-400">Google AI Studio ⇄ Vercel Deployment</p>
+              <p className="text-xs text-slate-400">PC ⇄ Laptop ⇄ HP (Android / iOS) ⇄ Cloud Firestore</p>
             </div>
           </div>
           <button
@@ -104,17 +123,65 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=${firebaseConfigRaw.messagingSenderId}`;
         {/* Modal Content */}
         <div className="p-6 overflow-y-auto space-y-5 text-sm">
           {/* Status Banner */}
-          <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-950/30 flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <div className="font-bold text-emerald-300 text-sm">
-                Sistem Terhubung ke Cloud Firestore Terpusat
+          {quotaExceeded ? (
+            <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-950/30 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold text-amber-300 text-sm">
+                  Kuota Harian Cloud Firestore Tercapai — Antrean Otomatis Aktif
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Perubahan Anda tetap tersimpan aman di perangkat ini ({pendingSyncCount} antrean) dan akan dikirim ulang otomatis ke Cloud begitu kuota tersedia kembali.
+                </p>
               </div>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Setiap perubahan seperti <strong>tarik kabel baru</strong>, <strong>perubahan kondisi atau jarak ROW tiang</strong>, penambahan titik tiang, dan pembuatan SPK akan langsung terupdate <strong>secara dua arah dalam hitungan milidetik</strong> antara Google AI Studio dan aplikasi Vercel.
-              </p>
             </div>
-          </div>
+          ) : !isCloudConnected ? (
+            <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-950/30 flex items-start gap-3">
+              <CloudOff className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold text-amber-300 text-sm">
+                  Koneksi Cloud Sedang Tertunda ({pendingSyncCount} item menunggu)
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Perubahan Master Data, Form Peta Pohon, dan Tiang tersimpan di antrean perangkat dan akan otomatis disinkronkan ke semua PC, laptop, dan HP saat koneksi stabil.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-950/30 flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold text-emerald-300 text-sm">
+                  Sistem Terhubung ke Cloud Firestore Terpusat
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Setiap perubahan seperti <strong>Master Data KMZ</strong>, <strong>Form Peta Pohon &amp; Konstruksi</strong>, <strong>tarik kabel</strong>, kondisi tiang, dan SPK tersinkronisasi otomatis ke semua perangkat lain.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Pending Outbox Action */}
+          {(pendingSyncCount > 0 || lastError) && onSyncNow && (
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-amber-300">
+                  Antrean Sinkronisasi Tertunda: {pendingSyncCount} operasi
+                </div>
+                {lastError && (
+                  <div className="text-[11px] text-slate-400 break-all">{lastError}</div>
+                )}
+              </div>
+              <button
+                onClick={() => void onSyncNow()}
+                disabled={isFlushing}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-md transition-all cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isFlushing ? 'animate-spin' : ''}`} />
+                <span>{isFlushing ? 'Mengirim...' : 'Sinkronkan Sekarang'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Details Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -124,7 +191,7 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=${firebaseConfigRaw.messagingSenderId}`;
                 Lingkungan Aktif Saat Ini
               </div>
               <div className="text-sm font-black text-white flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                <span className={`w-2 h-2 rounded-full ${isCloudConnected ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'}`} />
                 {currentEnv}
               </div>
             </div>
@@ -176,8 +243,8 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=${firebaseConfigRaw.messagingSenderId}`;
           {/* Test Real-Time Ping Button */}
           <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
             <div>
-              <div className="font-bold text-white text-xs">Uji Komunikasi Dua Arah Langsung</div>
-              <div className="text-[11px] text-slate-400">Kirim ping dari dashboard ini untuk memverifikasi penerimaan di dashboard lainnya</div>
+              <div className="font-bold text-white text-xs">Uji Komunikasi Lintas Perangkat</div>
+              <div className="text-[11px] text-slate-400">Kirim ping dari perangkat ini untuk memverifikasi sinkronisasi di PC, laptop, atau HP lain</div>
             </div>
             <button
               onClick={handleSendTestPing}
@@ -206,7 +273,7 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=${firebaseConfigRaw.messagingSenderId}`;
                 Variabel Lingkungan untuk Vercel (Opsional / Terbundel Otomatis):
               </span>
               <button
-                onClick={() => handleCopy(vercelEnvSnippet, 'env')}
+                onClick={() => void handleCopy(vercelEnvSnippet, 'env')}
                 className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer font-semibold"
               >
                 {copiedKey === 'env' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -217,7 +284,7 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=${firebaseConfigRaw.messagingSenderId}`;
               {vercelEnvSnippet}
             </pre>
             <p className="text-[11px] text-slate-400 leading-normal">
-              *Catatan: Konfigurasi Cloud ini sudah otomatis tertanam dalam berkas <code>firebase-applet-config.json</code> proyek Anda, sehingga saat Anda deploy ke Vercel, aplikasi langsung terhubung secara otomatis ke Cloud Firestore yang sama tanpa pengaturan manual tambahan.
+              *Catatan: Konfigurasi Cloud ini sudah otomatis tertanam dalam berkas <code>firebase-applet-config.json</code> proyek Anda, sehingga saat dibuka di perangkat manapun aplikasi langsung terhubung ke Cloud Firestore yang sama.
             </p>
           </div>
         </div>
